@@ -1,0 +1,1145 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Calculator,
+  ClipboardList,
+  Download,
+  Egg,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Settings,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
+import {
+  calcularCostoCaja,
+  exportarRegistrosCSV,
+  PARAMETROS_DEFAULT,
+  ParametrosGranja,
+  REGISTRO_EJEMPLO_EXCEL,
+  RegistroDiarioCompleto,
+  RegistroDiarioInput,
+} from "@/lib/eggCalculator";
+
+const STORAGE_PARAMS_KEY = "costo_huevos_parametros_v1";
+const STORAGE_RECORDS_KEY = "costo_huevos_registros_v1";
+
+type TabType = "calculadora" | "historial" | "parametros";
+
+function formatUSD(value: number, decimals = 2): string {
+  return `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export default function HomePage() {
+  const [tab, setTab] = useState<TabType>("calculadora");
+  const [hydrated, setHydrated] = useState(false);
+
+  const [params, setParams] = useState<ParametrosGranja>(PARAMETROS_DEFAULT);
+  const [registros, setRegistros] = useState<RegistroDiarioInput[]>([
+    REGISTRO_EJEMPLO_EXCEL,
+  ]);
+
+  // Form state
+  const [editId, setEditId] = useState<string | null>(null);
+  const [fecha, setFecha] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [galpon, setGalpon] = useState<string>("Galpón 1");
+  const [edadSemanas, setEdadSemanas] = useState<string>("26");
+  const [aves, setAves] = useState<string>("6599");
+  const [produccionHuevos, setProduccionHuevos] = useState<string>("5690");
+  const [consumoKg, setConsumoKg] = useState<string>("680");
+  const [mortalidad, setMortalidad] = useState<string>("0");
+  const [costoGallinaOverride, setCostoGallinaOverride] = useState<string>("");
+  const [notas, setNotas] = useState<string>("");
+  const [precioVentaCaja, setPrecioVentaCaja] = useState<string>("");
+  const [filtroGalpon, setFiltroGalpon] = useState<string>("TODOS");
+  const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
+
+  // Load from localStorage
+  useEffect(() => {
+    try {
+      const savedParams = localStorage.getItem(STORAGE_PARAMS_KEY);
+      if (savedParams) {
+        setParams({ ...PARAMETROS_DEFAULT, ...JSON.parse(savedParams) });
+      }
+      const savedRecords = localStorage.getItem(STORAGE_RECORDS_KEY);
+      if (savedRecords) {
+        const parsed = JSON.parse(savedRecords);
+        if (Array.isArray(parsed)) {
+          setRegistros(parsed);
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage
+    }
+    setHydrated(true);
+  }, []);
+
+  // Persist params & records
+  useEffect(() => {
+    if (!hydrated) return;
+    localStorage.setItem(STORAGE_PARAMS_KEY, JSON.stringify(params));
+  }, [params, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    localStorage.setItem(STORAGE_RECORDS_KEY, JSON.stringify(registros));
+  }, [registros, hydrated]);
+
+  // Live preview calculation
+  const preview = useMemo(() => {
+    const overrideNum =
+      costoGallinaOverride.trim() !== ""
+        ? Number(costoGallinaOverride)
+        : null;
+    return calcularCostoCaja(
+      {
+        aves: Number(aves) || 0,
+        produccionHuevos: Number(produccionHuevos) || 0,
+        consumoKg: Number(consumoKg) || 0,
+        costoGallinaDiarioOverride: overrideNum,
+      },
+      params
+    );
+  }, [aves, produccionHuevos, consumoKg, costoGallinaOverride, params]);
+
+  // Enrich saved records with current parameters
+  const registrosCompletos: RegistroDiarioCompleto[] = useMemo(() => {
+    return [...registros]
+      .sort((a, b) => b.fecha.localeCompare(a.fecha))
+      .map((r) => ({
+        ...r,
+        resultado: calcularCostoCaja(r, params),
+      }));
+  }, [registros, params]);
+
+  const galponesUnicos = useMemo(() => {
+    const set = new Set(registros.map((r) => r.galpon.trim()).filter(Boolean));
+    return Array.from(set);
+  }, [registros]);
+
+  const registrosFiltrados = useMemo(() => {
+    if (filtroGalpon === "TODOS") return registrosCompletos;
+    return registrosCompletos.filter((r) => r.galpon === filtroGalpon);
+  }, [registrosCompletos, filtroGalpon]);
+
+  const resumenHistorial = useMemo(() => {
+    if (registrosFiltrados.length === 0) {
+      return {
+        totalCajas: 0,
+        promedioCostoCaja: 0,
+        promedioPostura: 0,
+        totalMortalidad: 0,
+      };
+    }
+    const totalCajas = registrosFiltrados.reduce(
+      (acc, r) => acc + r.resultado.cajasProducidas,
+      0
+    );
+    const sumaCostos = registrosFiltrados.reduce(
+      (acc, r) => acc + r.resultado.costoTotalPorCaja,
+      0
+    );
+    const sumaPostura = registrosFiltrados.reduce(
+      (acc, r) => acc + r.resultado.porcentajePostura,
+      0
+    );
+    const totalMortalidad = registrosFiltrados.reduce(
+      (acc, r) => acc + (r.mortalidad || 0),
+      0
+    );
+    return {
+      totalCajas,
+      promedioCostoCaja: sumaCostos / registrosFiltrados.length,
+      promedioPostura: sumaPostura / registrosFiltrados.length,
+      totalMortalidad,
+    };
+  }, [registrosFiltrados]);
+
+  function mostrarAviso(texto: string) {
+    setMensajeGuardado(texto);
+    setTimeout(() => setMensajeGuardado(null), 3000);
+  }
+
+  function handleGuardarRegistro(e: React.FormEvent) {
+    e.preventDefault();
+    const overrideNum =
+      costoGallinaOverride.trim() !== ""
+        ? Number(costoGallinaOverride)
+        : null;
+
+    const nuevo: RegistroDiarioInput = {
+      id: editId || `reg-${Date.now()}`,
+      fecha,
+      galpon: galpon.trim() || "Galpón 1",
+      edadSemanas: Number(edadSemanas) || 0,
+      aves: Number(aves) || 0,
+      produccionHuevos: Number(produccionHuevos) || 0,
+      consumoKg: Number(consumoKg) || 0,
+      mortalidad: Number(mortalidad) || 0,
+      costoGallinaDiarioOverride: overrideNum,
+      notas: notas.trim(),
+    };
+
+    if (editId) {
+      setRegistros((prev) => prev.map((r) => (r.id === editId ? nuevo : r)));
+      setEditId(null);
+      mostrarAviso("Registro actualizado correctamente");
+    } else {
+      setRegistros((prev) => [nuevo, ...prev]);
+      // Auto-subtract mortality for next day's entry convenience
+      const avesRestantes = Math.max(0, nuevo.aves - nuevo.mortalidad);
+      setAves(String(avesRestantes));
+      setMortalidad("0");
+      setNotas("");
+      mostrarAviso("Registro guardado en el historial");
+    }
+  }
+
+  function handleEditar(reg: RegistroDiarioInput) {
+    setEditId(reg.id);
+    setFecha(reg.fecha);
+    setGalpon(reg.galpon);
+    setEdadSemanas(String(reg.edadSemanas));
+    setAves(String(reg.aves));
+    setProduccionHuevos(String(reg.produccionHuevos));
+    setConsumoKg(String(reg.consumoKg));
+    setMortalidad(String(reg.mortalidad));
+    setCostoGallinaOverride(
+      reg.costoGallinaDiarioOverride !== null &&
+        reg.costoGallinaDiarioOverride !== undefined
+        ? String(reg.costoGallinaDiarioOverride)
+        : ""
+    );
+    setNotas(reg.notas || "");
+    setTab("calculadora");
+  }
+
+  function handleEliminar(id: string) {
+    setRegistros((prev) => prev.filter((r) => r.id !== id));
+    if (editId === id) setEditId(null);
+  }
+
+  function handleDescargarCSV() {
+    const csv = exportarRegistrosCSV(registrosFiltrados);
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `costos-huevos-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const ventaNum = Number(precioVentaCaja) || 0;
+  const gananciaPorCaja =
+    ventaNum > 0 ? ventaNum - preview.costoTotalPorCaja : null;
+  const gananciaDia =
+    gananciaPorCaja !== null
+      ? gananciaPorCaja * preview.cajasProducidas
+      : null;
+
+  return (
+    <div className="min-h-screen bg-[#faf7f2] text-[#1f1b16] pb-12">
+      {/* Header */}
+      <header className="sticky top-0 z-20 border-b border-amber-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm">
+              <Egg className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold leading-tight text-stone-900">
+                Control Avícola · Costo por Caja
+              </h1>
+              <p className="text-xs text-stone-500">
+                Alimento, empaque, personal y amortización en USD ($)
+              </p>
+            </div>
+          </div>
+
+          {/* Nav Tabs */}
+          <nav className="grid grid-cols-3 gap-1.5 rounded-xl bg-stone-100 p-1">
+            <button
+              type="button"
+              onClick={() => setTab("calculadora")}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+                tab === "calculadora"
+                  ? "bg-white text-amber-700 shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <Calculator className="h-4 w-4" />
+              <span>Cálculo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("historial")}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+                tab === "historial"
+                  ? "bg-white text-amber-700 shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <ClipboardList className="h-4 w-4" />
+              <span>Historial ({registros.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("parametros")}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+                tab === "parametros"
+                  ? "bg-white text-amber-700 shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+              <span>Precios</span>
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-5xl px-4 pt-5">
+        {mensajeGuardado && (
+          <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
+            {mensajeGuardado}
+          </div>
+        )}
+
+        {/* TAB 1: CALCULADORA */}
+        {tab === "calculadora" && (
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Form */}
+            <form
+              onSubmit={handleGuardarRegistro}
+              className="space-y-4 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-stone-900">
+                  {editId ? "Editar registro diario" : "Datos del día"}
+                </h2>
+                {editId && (
+                  <button
+                    type="button"
+                    onClick={() => setEditId(null)}
+                    className="text-xs font-medium text-stone-500 underline hover:text-stone-800"
+                  >
+                    Cancelar edición
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={fecha}
+                    onChange={(e) => setFecha(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Galpón / Lote
+                  </label>
+                  <input
+                    type="text"
+                    value={galpon}
+                    onChange={(e) => setGalpon(e.target.value)}
+                    placeholder="Ej: Galpón 1"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Edad (semanas)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={edadSemanas}
+                    onChange={(e) => setEdadSemanas(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Cantidad de Aves
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={aves}
+                    onChange={(e) => setAves(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-medium focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Mortalidad (hoy)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={mortalidad}
+                    onChange={(e) => setMortalidad(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-medium focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Producción (huevos)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={produccionHuevos}
+                    onChange={(e) => setProduccionHuevos(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold text-stone-900 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Consumo Alimento (kg)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={consumoKg}
+                    onChange={(e) => setConsumoKg(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold text-stone-900 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Costo gallina diario ($){" "}
+                    <span className="font-normal text-stone-400">
+                      (opcional, si varía hoy)
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={costoGallinaOverride}
+                    onChange={(e) => setCostoGallinaOverride(e.target.value)}
+                    placeholder={`Por defecto: ${formatUSD(
+                      preview.costoGallinaDiarioUsado
+                    )}`}
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Precio venta caja ($){" "}
+                    <span className="font-normal text-stone-400">
+                      (para ver ganancia)
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={precioVentaCaja}
+                    onChange={(e) => setPrecioVentaCaja(e.target.value)}
+                    placeholder="Ej: 48.00"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-stone-600">
+                  Notas (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={notas}
+                  onChange={(e) => setNotas(e.target.value)}
+                  placeholder="Ej: Cambio de lote de alimento, vitamina..."
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-amber-700 active:scale-[0.99]"
+              >
+                <Plus className="h-4 w-4" />
+                <span>
+                  {editId ? "Actualizar registro" : "Guardar registro del día"}
+                </span>
+              </button>
+            </form>
+
+            {/* Live Result Card */}
+            <div className="space-y-4 lg:col-span-5">
+              <div className="rounded-2xl border border-amber-300 bg-gradient-to-br from-amber-50 to-white p-5 shadow-sm">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                      Costo total por caja ({params.huevosPorCaja} huevos)
+                    </p>
+                    <p className="mt-1 text-4xl font-extrabold tracking-tight text-stone-900">
+                      {formatUSD(preview.costoTotalPorCaja)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-amber-100 px-2.5 py-1.5 text-right">
+                    <p className="text-[11px] font-medium text-amber-800">
+                      Cajas producidas
+                    </p>
+                    <p className="text-base font-bold text-amber-950">
+                      {preview.cajasProducidas.toFixed(2)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-3 border-t border-amber-200/70 pt-3 text-xs text-stone-600">
+                  <span>
+                    Cartón (30h):{" "}
+                    <strong className="text-stone-900">
+                      {formatUSD(preview.costoPorCarton30)}
+                    </strong>
+                  </span>
+                  <span>•</span>
+                  <span>
+                    Por huevo:{" "}
+                    <strong className="text-stone-900">
+                      {formatUSD(preview.costoPorHuevo, 3)}
+                    </strong>
+                  </span>
+                </div>
+
+                {/* Desglose de los 4 rubros */}
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 shadow-xs ring-1 ring-stone-200/70">
+                    <div>
+                      <p className="text-xs font-semibold text-stone-700">
+                        1. Alimento
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {preview.kilosPorCaja.toFixed(2)} kg/caja ×{" "}
+                        {formatUSD(params.precioAlimentoKg)}/kg
+                      </p>
+                    </div>
+                    <span className="text-sm font-bold text-stone-900">
+                      {formatUSD(preview.costoAlimentoPorCaja)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 shadow-xs ring-1 ring-stone-200/70">
+                    <div>
+                      <p className="text-xs font-semibold text-stone-700">
+                        2. Amortización Gallina
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {formatUSD(preview.costoGallinaDiarioUsado)}/día ÷{" "}
+                        {preview.cajasProducidas.toFixed(2)} cajas
+                      </p>
+                    </div>
+                    <span className="text-sm font-bold text-stone-900">
+                      {formatUSD(preview.costoAmortizacionPorCaja)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 shadow-xs ring-1 ring-stone-200/70">
+                    <div>
+                      <p className="text-xs font-semibold text-stone-700">
+                        3. Personal
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {formatUSD(
+                          params.diasPeriodoPersonal > 0
+                            ? params.pagoPersonalPeriodo /
+                                params.diasPeriodoPersonal
+                            : 0
+                        )}
+                        /día ÷ {preview.cajasProducidas.toFixed(2)} cajas
+                      </p>
+                    </div>
+                    <span className="text-sm font-bold text-stone-900">
+                      {formatUSD(preview.costoPersonalPorCaja)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 shadow-xs ring-1 ring-stone-200/70">
+                    <div>
+                      <p className="text-xs font-semibold text-stone-700">
+                        4. Material de Empaque
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        {params.separadoresPorCaja} separadores/caja
+                        {params.costoCajaCartonExtra > 0
+                          ? ` + ${formatUSD(params.costoCajaCartonExtra)} caja`
+                          : ""}
+                      </p>
+                    </div>
+                    <span className="text-sm font-bold text-stone-900">
+                      {formatUSD(preview.costoEmpaquePorCaja)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Technical KPIs */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl border border-stone-200 bg-white p-3 text-center">
+                  <p className="text-[11px] font-medium text-stone-500">
+                    % Postura
+                  </p>
+                  <p className="mt-0.5 text-lg font-bold text-stone-900">
+                    {preview.porcentajePostura.toFixed(1)}%
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-white p-3 text-center">
+                  <p className="text-[11px] font-medium text-stone-500">
+                    Gr / Ave
+                  </p>
+                  <p className="mt-0.5 text-lg font-bold text-stone-900">
+                    {preview.gramosPorAve.toFixed(1)} g
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-white p-3 text-center">
+                  <p className="text-[11px] font-medium text-stone-500">
+                    Kg / Caja
+                  </p>
+                  <p className="mt-0.5 text-lg font-bold text-stone-900">
+                    {preview.kilosPorCaja.toFixed(2)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Profit preview if sale price entered */}
+              {gananciaPorCaja !== null && gananciaDia !== null && (
+                <div
+                  className={`rounded-2xl border p-4 ${
+                    gananciaPorCaja >= 0
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                      : "border-rose-200 bg-rose-50 text-rose-950"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide">
+                    <TrendingUp className="h-4 w-4" />
+                    <span>Margen estimado de venta</span>
+                  </div>
+                  <div className="mt-2 flex items-baseline justify-between">
+                    <div>
+                      <p className="text-xs opacity-80">Ganancia por caja</p>
+                      <p className="text-xl font-extrabold">
+                        {formatUSD(gananciaPorCaja)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs opacity-80">Ganancia del día</p>
+                      <p className="text-xl font-extrabold">
+                        {formatUSD(gananciaDia)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: HISTORIAL */}
+        {tab === "historial" && (
+          <div className="space-y-4">
+            {/* Summary */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Promedio Costo / Caja</p>
+                <p className="mt-1 text-xl font-bold text-stone-900">
+                  {formatUSD(resumenHistorial.promedioCostoCaja)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Total Cajas</p>
+                <p className="mt-1 text-xl font-bold text-stone-900">
+                  {resumenHistorial.totalCajas.toFixed(2)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Promedio % Postura</p>
+                <p className="mt-1 text-xl font-bold text-stone-900">
+                  {resumenHistorial.promedioPostura.toFixed(1)}%
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Mortalidad Total</p>
+                <p className="mt-1 text-xl font-bold text-stone-900">
+                  {resumenHistorial.totalMortalidad} aves
+                </p>
+              </div>
+            </div>
+
+            {/* Filter + Export */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-3.5">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-stone-600">
+                  Filtrar Galpón:
+                </label>
+                <select
+                  value={filtroGalpon}
+                  onChange={(e) => setFiltroGalpon(e.target.value)}
+                  className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="TODOS">Todos</option>
+                  {galponesUnicos.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDescargarCSV}
+                disabled={registrosFiltrados.length === 0}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-40"
+              >
+                <Download className="h-4 w-4" />
+                <span>Exportar Excel (CSV)</span>
+              </button>
+            </div>
+
+            {/* Records list */}
+            {registrosFiltrados.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
+                No hay registros guardados todavía. Agrega el primero en la
+                pestaña Cálculo.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm">
+                <table className="w-full min-w-[780px] text-left text-xs">
+                  <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
+                    <tr>
+                      <th className="px-3 py-3">Fecha / Galpón</th>
+                      <th className="px-3 py-3">Aves</th>
+                      <th className="px-3 py-3">Prod. (% / Cajas)</th>
+                      <th className="px-3 py-3">Alimento</th>
+                      <th className="px-3 py-3">Personal</th>
+                      <th className="px-3 py-3">Empaque</th>
+                      <th className="px-3 py-3">Gallina</th>
+                      <th className="px-3 py-3 text-amber-800">Total/Caja</th>
+                      <th className="px-3 py-3 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {registrosFiltrados.map((r) => (
+                      <tr key={r.id} className="hover:bg-amber-50/30">
+                        <td className="px-3 py-3">
+                          <div className="font-bold text-stone-900">
+                            {r.fecha}
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            {r.galpon} • Sem {r.edadSemanas}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="font-medium">{r.aves}</div>
+                          {r.mortalidad > 0 && (
+                            <div className="text-[11px] text-rose-600">
+                              -{r.mortalidad} mort.
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="font-semibold">
+                            {r.resultado.cajasProducidas.toFixed(2)} cajas
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            {r.produccionHuevos} h (
+                            {r.resultado.porcentajePostura.toFixed(1)}%)
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="font-medium">
+                            {formatUSD(r.resultado.costoAlimentoPorCaja)}
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            {r.resultado.kilosPorCaja.toFixed(1)} kg/c
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 font-medium">
+                          {formatUSD(r.resultado.costoPersonalPorCaja)}
+                        </td>
+                        <td className="px-3 py-3 font-medium">
+                          {formatUSD(r.resultado.costoEmpaquePorCaja)}
+                        </td>
+                        <td className="px-3 py-3 font-medium">
+                          {formatUSD(r.resultado.costoAmortizacionPorCaja)}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="inline-block rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
+                            {formatUSD(r.resultado.costoTotalPorCaja)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          <div className="flex justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleEditar(r)}
+                              title="Editar"
+                              className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEliminar(r.id)}
+                              title="Eliminar"
+                              className="rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: PARÁMETROS */}
+        {tab === "parametros" && (
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  Precios y Parámetros de la Granja (USD)
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Se guardan automáticamente en tu dispositivo. Al cambiarlos se
+                  actualiza el cálculo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setParams(PARAMETROS_DEFAULT);
+                  mostrarAviso("Parámetros restaurados a valores base");
+                }}
+                className="flex items-center gap-1.5 rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Restaurar base</span>
+              </button>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              {/* General y Alimento */}
+              <div className="space-y-3 rounded-xl border border-stone-200 p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                  Caja y Alimento
+                </h3>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Huevos por caja
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={params.huevosPorCaja}
+                    onChange={(e) =>
+                      setParams({
+                        ...params,
+                        huevosPorCaja: Number(e.target.value) || 0,
+                      })
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Precio del alimento ($ por kg)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={params.precioAlimentoKg}
+                    onChange={(e) =>
+                      setParams({
+                        ...params,
+                        precioAlimentoKg: Number(e.target.value) || 0,
+                      })
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {/* Personal */}
+              <div className="space-y-3 rounded-xl border border-stone-200 p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                  Personal (Mano de Obra)
+                </h3>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Pago total del personal ($)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={params.pagoPersonalPeriodo}
+                    onChange={(e) =>
+                      setParams({
+                        ...params,
+                        pagoPersonalPeriodo: Number(e.target.value) || 0,
+                      })
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Días que cubre ese pago (ej: 7 o 15)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={params.diasPeriodoPersonal}
+                    onChange={(e) =>
+                      setParams({
+                        ...params,
+                        diasPeriodoPersonal: Number(e.target.value) || 1,
+                      })
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              {/* Empaque */}
+              <div className="space-y-3 rounded-xl border border-stone-200 p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                  Material de Empaque
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-600">
+                      Precio bulto ($)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={params.precioBultoSeparadores}
+                      onChange={(e) =>
+                        setParams({
+                          ...params,
+                          precioBultoSeparadores: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-600">
+                      Unid. por bulto
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={params.unidadesPorBulto}
+                      onChange={(e) =>
+                        setParams({
+                          ...params,
+                          unidadesPorBulto: Number(e.target.value) || 1,
+                        })
+                      }
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-600">
+                      Separadores / caja
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={params.separadoresPorCaja}
+                      onChange={(e) =>
+                        setParams({
+                          ...params,
+                          separadoresPorCaja: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-600">
+                      Caja/cinta extra ($)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={params.costoCajaCartonExtra}
+                      onChange={(e) =>
+                        setParams({
+                          ...params,
+                          costoCajaCartonExtra: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Amortización de la gallina */}
+              <div className="space-y-3 rounded-xl border border-stone-200 p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                  Amortización de la Gallina
+                </h3>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-stone-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setParams({ ...params, modoAmortizacion: "manual_diario" })
+                    }
+                    className={`rounded-lg px-2 py-1.5 text-xs font-semibold ${
+                      params.modoAmortizacion === "manual_diario"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600"
+                    }`}
+                  >
+                    Monto fijo diario
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setParams({ ...params, modoAmortizacion: "automatico" })
+                    }
+                    className={`rounded-lg px-2 py-1.5 text-xs font-semibold ${
+                      params.modoAmortizacion === "automatico"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600"
+                    }`}
+                  >
+                    Auto por ave
+                  </button>
+                </div>
+
+                {params.modoAmortizacion === "manual_diario" ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-600">
+                      Costo gallina diario del galpón ($)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={params.costoGallinaManualDiario}
+                      onChange={(e) =>
+                        setParams({
+                          ...params,
+                          costoGallinaManualDiario:
+                            Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+                        Gallina ($)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={params.valorGallinaLista}
+                        onChange={(e) =>
+                          setParams({
+                            ...params,
+                            valorGallinaLista: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded-xl border border-stone-300 px-2.5 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+                        Descarte ($)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={params.valorDescarte}
+                        onChange={(e) =>
+                          setParams({
+                            ...params,
+                            valorDescarte: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded-xl border border-stone-300 px-2.5 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+                        Días ciclo
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={params.diasCicloPostura}
+                        onChange={(e) =>
+                          setParams({
+                            ...params,
+                            diasCicloPostura: Number(e.target.value) || 365,
+                          })
+                        }
+                        className="w-full rounded-xl border border-stone-300 px-2.5 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
