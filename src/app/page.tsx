@@ -5,7 +5,6 @@ import {
   Calculator,
   ClipboardList,
   Download,
-  Egg,
   Pencil,
   Plus,
   RotateCcw,
@@ -18,10 +17,13 @@ import {
   calcularCostoCaja,
   consolidarGranjaPorFecha,
   exportarRegistrosCSV,
+  GastoExtraFormula,
   PARAMETROS_DEFAULT,
   ParametrosGranja,
+  parseGastosExtras,
   RegistroDiarioCompleto,
   RegistroDiarioInput,
+  TipoGastoExtra,
 } from "@/lib/eggCalculator";
 
 const GALPONES_DEFAULT = ["Galpón 1", "Galpón 2", "Galpón 3"];
@@ -61,11 +63,19 @@ export default function HomePage() {
   const [huevosFosa, setHuevosFosa] = useState<string>("0");
   const [consumoKg, setConsumoKg] = useState<string>("680");
   const [mortalidad, setMortalidad] = useState<string>("0");
+  const [otrosGastosDia, setOtrosGastosDia] = useState<string>("0");
   const [costoGallinaOverride, setCostoGallinaOverride] = useState<string>("");
   const [notas, setNotas] = useState<string>("");
   const [precioVentaCaja, setPrecioVentaCaja] = useState<string>("");
   const [filtroGalpon, setFiltroGalpon] = useState<string>("TODOS");
   const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
+
+  // Extra custom formulas form state
+  const [nuevoGastoNombre, setNuevoGastoNombre] = useState<string>("");
+  const [nuevoGastoMonto, setNuevoGastoMonto] = useState<string>("");
+  const [nuevoGastoTipo, setNuevoGastoTipo] =
+    useState<TipoGastoExtra>("diario_granja");
+  const [nuevoGastoDias, setNuevoGastoDias] = useState<string>("7");
 
   // Load initial data from PostgreSQL API
   useEffect(() => {
@@ -140,11 +150,20 @@ export default function HomePage() {
         produccionHuevos: Number(produccionHuevos) || 0,
         huevosFosa: Number(huevosFosa) || 0,
         consumoKg: Number(consumoKg) || 0,
+        otrosGastosDia: Number(otrosGastosDia) || 0,
         costoGallinaDiarioOverride: overrideNum,
       },
       params
     );
-  }, [aves, produccionHuevos, huevosFosa, consumoKg, costoGallinaOverride, params]);
+  }, [
+    aves,
+    produccionHuevos,
+    huevosFosa,
+    consumoKg,
+    otrosGastosDia,
+    costoGallinaOverride,
+    params,
+  ]);
 
   // Enrich saved records with current parameters
   const registrosCompletos: RegistroDiarioCompleto[] = useMemo(() => {
@@ -268,7 +287,13 @@ export default function HomePage() {
   }, [registrosCompletos, filtroGalpon]);
 
   const resumenHistorial = useMemo(() => {
-    if (registrosFiltrados.length === 0) {
+    const acumulado = agruparPorPeriodo(
+      registros,
+      params,
+      "lote",
+      filtroGalpon
+    )[0];
+    if (!acumulado) {
       return {
         totalCajas: 0,
         promedioCostoCaja: 0,
@@ -276,29 +301,13 @@ export default function HomePage() {
         totalMortalidad: 0,
       };
     }
-    const totalCajas = registrosFiltrados.reduce(
-      (acc, r) => acc + r.resultado.cajasProducidas,
-      0
-    );
-    const sumaCostos = registrosFiltrados.reduce(
-      (acc, r) => acc + r.resultado.costoTotalPorCaja,
-      0
-    );
-    const sumaPostura = registrosFiltrados.reduce(
-      (acc, r) => acc + r.resultado.porcentajePostura,
-      0
-    );
-    const totalMortalidad = registrosFiltrados.reduce(
-      (acc, r) => acc + (r.mortalidad || 0),
-      0
-    );
     return {
-      totalCajas,
-      promedioCostoCaja: sumaCostos / registrosFiltrados.length,
-      promedioPostura: sumaPostura / registrosFiltrados.length,
-      totalMortalidad,
+      totalCajas: acumulado.totalCajas,
+      promedioCostoCaja: acumulado.costoTotalPorCaja,
+      promedioPostura: acumulado.porcentajePostura,
+      totalMortalidad: acumulado.totalMortalidad,
     };
-  }, [registrosFiltrados]);
+  }, [registros, params, filtroGalpon]);
 
   function mostrarAviso(texto: string) {
     setMensajeGuardado(texto);
@@ -322,6 +331,7 @@ export default function HomePage() {
       huevosFosa: Number(huevosFosa) || 0,
       consumoKg: Number(consumoKg) || 0,
       mortalidad: Number(mortalidad) || 0,
+      otrosGastosDia: Number(otrosGastosDia) || 0,
       costoGallinaDiarioOverride: overrideNum,
       notas: notas.trim(),
     };
@@ -353,6 +363,7 @@ export default function HomePage() {
         setAves(String(avesRestantes));
         setHuevosFosa("0");
         setMortalidad("0");
+        setOtrosGastosDia("0");
         setNotas("");
         mostrarAviso("Registro guardado en la nube");
       }
@@ -375,6 +386,7 @@ export default function HomePage() {
     setHuevosFosa(String(reg.huevosFosa || 0));
     setConsumoKg(String(reg.consumoKg));
     setMortalidad(String(reg.mortalidad));
+    setOtrosGastosDia(String(reg.otrosGastosDia || 0));
     setCostoGallinaOverride(
       reg.costoGallinaDiarioOverride !== null &&
         reg.costoGallinaDiarioOverride !== undefined
@@ -429,16 +441,18 @@ export default function HomePage() {
       {/* Header */}
       <header className="sticky top-0 z-20 border-b border-amber-200/80 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm">
-              <Egg className="h-5 w-5" />
-            </div>
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo-huevosaam.jpg"
+              alt="HUEVOSAAM, C.A."
+              className="h-12 w-12 shrink-0 rounded-full object-cover shadow-xs ring-2 ring-amber-400"
+            />
             <div>
-              <h1 className="text-lg font-bold leading-tight text-stone-900">
-                Control Avícola · Costo por Caja
+              <h1 className="text-base font-extrabold leading-tight text-stone-900 sm:text-lg">
+                HUEVOSAAM, C.A. · Control Avícola
               </h1>
-              <p className="text-xs text-stone-500">
-                Alimento, empaque, personal y amortización en USD ($)
+              <p className="text-[11px] font-medium text-stone-500">
+                Del Campo a Tu Mesa · RIF: J-50836349-3
               </p>
             </div>
           </div>
@@ -702,17 +716,36 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-600">
-                  Notas (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={notas}
-                  onChange={(e) => setNotas(e.target.value)}
-                  placeholder="Ej: Cambio de lote de alimento, vitamina..."
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Otros gastos hoy ($){" "}
+                    <span className="font-normal text-stone-400">
+                      (medicina/vitamina puntual)
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={otrosGastosDia}
+                    onChange={(e) => setOtrosGastosDia(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Notas (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={notas}
+                    onChange={(e) => setNotas(e.target.value)}
+                    placeholder="Ej: Cambio de lote de alimento, vitamina..."
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <button
@@ -837,6 +870,22 @@ export default function HomePage() {
                       {formatUSD(preview.costoEmpaquePorCaja)}
                     </span>
                   </div>
+
+                  {preview.costoExtrasPorCaja > 0 && (
+                    <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 shadow-xs ring-1 ring-stone-200/70">
+                      <div>
+                        <p className="text-xs font-semibold text-stone-700">
+                          5. Otros / Medicinas / Extras
+                        </p>
+                        <p className="text-[11px] text-stone-500">
+                          Fórmulas extras + gastos de hoy
+                        </p>
+                      </div>
+                      <span className="text-sm font-bold text-stone-900">
+                        {formatUSD(preview.costoExtrasPorCaja)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1758,6 +1807,133 @@ export default function HomePage() {
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* Gastos Extras / Fórmulas Personalizadas */}
+            <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/30 p-4">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Gastos Extras / Fórmulas Personalizadas (Medicinas, Luz, Flete, etc.)
+                </h3>
+                <p className="text-[11px] text-stone-500">
+                  Agrega cualquier gasto adicional que quieras incluir automáticamente en el costo por caja.
+                </p>
+              </div>
+
+              {parseGastosExtras(params.gastosExtrasJson).length > 0 && (
+                <div className="space-y-2">
+                  {parseGastosExtras(params.gastosExtrasJson).map((g) => (
+                    <div
+                      key={g.id}
+                      className="flex items-center justify-between rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-bold text-stone-900">
+                          {g.nombre}
+                        </span>{" "}
+                        <span className="text-stone-500">
+                          · {formatUSD(g.monto)}{" "}
+                          {g.tipo === "por_caja"
+                            ? "por cada caja"
+                            : g.tipo === "por_periodo"
+                            ? `cada ${g.diasPeriodo || 7} días`
+                            : "diarios (toda la granja)"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const actuales = parseGastosExtras(
+                            params.gastosExtrasJson
+                          ).filter((item) => item.id !== g.id);
+                          setParams({
+                            ...params,
+                            gastosExtrasJson: JSON.stringify(actuales),
+                          });
+                        }}
+                        className="rounded-lg p-1 text-rose-600 hover:bg-rose-50"
+                        title="Eliminar gasto"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  type="text"
+                  value={nuevoGastoNombre}
+                  onChange={(e) => setNuevoGastoNombre(e.target.value)}
+                  placeholder="Nombre (ej: Medicinas / Luz)"
+                  className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:col-span-4"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={nuevoGastoMonto}
+                  onChange={(e) => setNuevoGastoMonto(e.target.value)}
+                  placeholder="Monto ($)"
+                  className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:col-span-2"
+                />
+                <select
+                  value={nuevoGastoTipo}
+                  onChange={(e) =>
+                    setNuevoGastoTipo(e.target.value as TipoGastoExtra)
+                  }
+                  className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs sm:col-span-3"
+                >
+                  <option value="diario_granja">Diario ($/día)</option>
+                  <option value="por_periodo">Cada X días</option>
+                  <option value="por_caja">Por caja ($/caja)</option>
+                </select>
+                {nuevoGastoTipo === "por_periodo" && (
+                  <input
+                    type="number"
+                    min="1"
+                    value={nuevoGastoDias}
+                    onChange={(e) => setNuevoGastoDias(e.target.value)}
+                    placeholder="Días"
+                    className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs sm:col-span-1"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nombre = nuevoGastoNombre.trim();
+                    const monto = Number(nuevoGastoMonto) || 0;
+                    if (!nombre || monto <= 0) return;
+                    const nuevo: GastoExtraFormula = {
+                      id: `extra-${Date.now()}`,
+                      nombre,
+                      monto,
+                      tipo: nuevoGastoTipo,
+                      diasPeriodo:
+                        nuevoGastoTipo === "por_periodo"
+                          ? Math.max(1, Number(nuevoGastoDias) || 7)
+                          : undefined,
+                    };
+                    const actuales = parseGastosExtras(params.gastosExtrasJson);
+                    setParams({
+                      ...params,
+                      gastosExtrasJson: JSON.stringify([...actuales, nuevo]),
+                    });
+                    setNuevoGastoNombre("");
+                    setNuevoGastoMonto("");
+                    mostrarAviso("Fórmula extra agregada");
+                  }}
+                  className={`flex items-center justify-center gap-1 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700 ${
+                    nuevoGastoTipo === "por_periodo"
+                      ? "sm:col-span-2"
+                      : "sm:col-span-3"
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Agregar</span>
+                </button>
               </div>
             </div>
           </div>

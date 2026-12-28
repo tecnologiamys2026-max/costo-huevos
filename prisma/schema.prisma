@@ -22,6 +22,7 @@ model FarmConfig {
   valorGallinaLista        Float    @default(7)
   valorDescarte            Float    @default(3)
   diasCicloPostura         Int      @default(365)
+  gastosExtrasJson         String   @default("[]")
   updatedAt                DateTime @updatedAt
 }
 
@@ -42,6 +43,7 @@ model DailyRecord {
   huevosFosa                 Int      @default(0)
   consumoKg                  Float
   mortalidad                 Int      @default(0)
+  otrosGastosDia             Float    @default(0)
   costoGallinaDiarioOverride Float?
   notas                      String   @default("")
   createdAt                  DateTime @default(now())

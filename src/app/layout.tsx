@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Control Avícola · Costo por Caja de Huevos",
+  title: "HUEVOSAAM, C.A. · Control Avícola",
   description:
-    "Calculadora y control diario de costos de producción por caja de huevos (Alimento, Empaque, Personal y Amortización).",
+    "Sistema de control de producción y costos por caja de huevos — HUEVOSAAM, C.A. (RIF: J-50836349-3).",
 };
 
 export default function RootLayout({

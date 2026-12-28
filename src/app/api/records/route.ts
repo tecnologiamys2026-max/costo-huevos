@@ -29,6 +29,7 @@ export async function POST(request: Request) {
         huevosFosa: Number(body.huevosFosa) || 0,
         consumoKg: Number(body.consumoKg) || 0,
         mortalidad: Number(body.mortalidad) || 0,
+        otrosGastosDia: Number(body.otrosGastosDia) || 0,
         costoGallinaDiarioOverride:
           body.costoGallinaDiarioOverride !== null &&
           body.costoGallinaDiarioOverride !== undefined &&

@@ -1,5 +1,25 @@
 export type ModoAmortizacion = "manual_diario" | "automatico";
 
+export type TipoGastoExtra = "por_caja" | "diario_granja" | "por_periodo";
+
+export interface GastoExtraFormula {
+  id: string;
+  nombre: string;
+  monto: number;
+  tipo: TipoGastoExtra;
+  diasPeriodo?: number;
+}
+
+export function parseGastosExtras(json?: string): GastoExtraFormula[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface ParametrosGranja {
   huevosPorCaja: number; // A3: 360
   precioAlimentoKg: number; // A4: 0.60
@@ -14,6 +34,7 @@ export interface ParametrosGranja {
   valorGallinaLista: number; // Ej: 7.00
   valorDescarte: number; // Ej: 3.00
   diasCicloPostura: number; // Ej: 365
+  gastosExtrasJson?: string;
 }
 
 export interface RegistroDiarioInput {
@@ -26,6 +47,7 @@ export interface RegistroDiarioInput {
   huevosFosa?: number; // Huevos rotos / quebrados / fosa (suman en postura, NO en venta)
   consumoKg: number;
   mortalidad: number;
+  otrosGastosDia?: number;
   costoGallinaDiarioOverride?: number | null;
   notas?: string;
 }
@@ -42,6 +64,7 @@ export interface ResultadoCalculo {
   costoPersonalPorCaja: number;
   costoEmpaquePorCaja: number;
   costoAmortizacionPorCaja: number;
+  costoExtrasPorCaja: number;
   costoTotalPorCaja: number;
   costoPorCarton30: number;
   costoPorHuevo: number;
@@ -65,6 +88,7 @@ export const PARAMETROS_DEFAULT: ParametrosGranja = {
   valorGallinaLista: 7,
   valorDescarte: 3,
   diasCicloPostura: 365,
+  gastosExtrasJson: "[]",
 };
 
 export const REGISTRO_EJEMPLO_EXCEL: RegistroDiarioInput = {
@@ -88,6 +112,7 @@ export function calcularCostoCaja(
     | "produccionHuevos"
     | "huevosFosa"
     | "consumoKg"
+    | "otrosGastosDia"
     | "costoGallinaDiarioOverride"
   >,
   params: ParametrosGranja
@@ -145,11 +170,32 @@ export function calcularCostoCaja(
   const costoAmortizacionPorCaja =
     cajasProducidas > 0 ? costoGallinaDiarioUsado / cajasProducidas : 0;
 
+  const extras = parseGastosExtras(params.gastosExtrasJson);
+  let gastoExtraDiario = Math.max(0, entrada.otrosGastosDia || 0);
+  let gastoExtraPorCajaDirecto = 0;
+
+  for (const g of extras) {
+    const monto = Math.max(0, g.monto || 0);
+    if (g.tipo === "por_caja") {
+      gastoExtraPorCajaDirecto += monto;
+    } else if (g.tipo === "por_periodo") {
+      const dias = Math.max(1, g.diasPeriodo || 7);
+      gastoExtraDiario += monto / dias;
+    } else {
+      gastoExtraDiario += monto;
+    }
+  }
+
+  const costoExtrasPorCaja =
+    gastoExtraPorCajaDirecto +
+    (cajasProducidas > 0 ? gastoExtraDiario / cajasProducidas : 0);
+
   const costoTotalPorCaja =
     costoAlimentoPorCaja +
     costoPersonalPorCaja +
     costoEmpaquePorCaja +
-    costoAmortizacionPorCaja;
+    costoAmortizacionPorCaja +
+    costoExtrasPorCaja;
 
   const cartonesPorCaja = huevosPorCaja / 30;
   const costoPorCarton30 =
@@ -168,6 +214,7 @@ export function calcularCostoCaja(
     costoPersonalPorCaja,
     costoEmpaquePorCaja,
     costoAmortizacionPorCaja,
+    costoExtrasPorCaja,
     costoTotalPorCaja,
     costoPorCarton30,
     costoPorHuevo,
@@ -193,6 +240,7 @@ export function exportarRegistrosCSV(registros: RegistroDiarioCompleto[]): strin
     "Personal/Caja ($)",
     "Empaque/Caja ($)",
     "Amortización/Caja ($)",
+    "Otros/Extras/Caja ($)",
     "TOTAL/Caja ($)",
     "Costo Cartón 30 ($)",
     "Notas",
@@ -216,6 +264,7 @@ export function exportarRegistrosCSV(registros: RegistroDiarioCompleto[]): strin
     r.resultado.costoPersonalPorCaja.toFixed(2),
     r.resultado.costoEmpaquePorCaja.toFixed(2),
     r.resultado.costoAmortizacionPorCaja.toFixed(2),
+    r.resultado.costoExtrasPorCaja.toFixed(2),
     r.resultado.costoTotalPorCaja.toFixed(2),
     r.resultado.costoPorCarton30.toFixed(2),
     `"${(r.notas || "").replace(/"/g, '""')}"`,
@@ -262,6 +311,10 @@ export function consolidarGranjaPorFecha(
       (acc, r) => acc + (r.mortalidad || 0),
       0
     );
+    const totalOtrosGastos = items.reduce(
+      (acc, r) => acc + (r.otrosGastosDia || 0),
+      0
+    );
 
     const sumaCostoGallinaDiario = items.reduce((acc, r) => {
       const resIndividual = calcularCostoCaja(r, params);
@@ -274,6 +327,7 @@ export function consolidarGranjaPorFecha(
         produccionHuevos: totalProduccion,
         huevosFosa: totalFosa,
         consumoKg: totalConsumoKg,
+        otrosGastosDia: totalOtrosGastos,
         costoGallinaDiarioOverride: sumaCostoGallinaDiario,
       },
       params
@@ -319,6 +373,7 @@ export interface ResumenPeriodoItem {
   costoPersonalPorCaja: number;
   costoEmpaquePorCaja: number;
   costoAmortizacionPorCaja: number;
+  costoExtrasPorCaja: number;
   costoTotalPorCaja: number;
   costoTotalAcumulado: number;
 }
@@ -414,12 +469,17 @@ export function agruparPorPeriodo(
       (acc, d) => acc + d.resultado.costoGallinaDiarioUsado,
       0
     );
+    const costoExtrasTotal = ordenados.reduce(
+      (acc, d) => acc + d.resultado.costoExtrasPorCaja * d.resultado.cajasProducidas,
+      0
+    );
 
     const costoTotalAcumulado =
       costoAlimentoTotal +
       costoPersonalTotal +
       costoEmpaqueTotal +
-      costoAmortizacionTotal;
+      costoAmortizacionTotal +
+      costoExtrasTotal;
 
     const costoAlimentoPorCaja =
       totalCajas > 0 ? costoAlimentoTotal / totalCajas : 0;
@@ -427,6 +487,8 @@ export function agruparPorPeriodo(
       totalCajas > 0 ? costoPersonalTotal / totalCajas : 0;
     const costoAmortizacionPorCaja =
       totalCajas > 0 ? costoAmortizacionTotal / totalCajas : 0;
+    const costoExtrasPorCaja =
+      totalCajas > 0 ? costoExtrasTotal / totalCajas : 0;
     const costoTotalPorCaja =
       totalCajas > 0 ? costoTotalAcumulado / totalCajas : 0;
 
@@ -464,6 +526,7 @@ export function agruparPorPeriodo(
       costoPersonalPorCaja,
       costoEmpaquePorCaja: totalCajas > 0 ? costoEmpaquePorCaja : 0,
       costoAmortizacionPorCaja,
+      costoExtrasPorCaja,
       costoTotalPorCaja,
       costoTotalAcumulado,
     });

@@ -42,10 +42,15 @@ export async function PUT(request: Request) {
         valorGallinaLista: Number(body.valorGallinaLista) || 0,
         valorDescarte: Number(body.valorDescarte) || 0,
         diasCicloPostura: Math.max(1, Number(body.diasCicloPostura) || 365),
+        gastosExtrasJson:
+          typeof body.gastosExtrasJson === "string"
+            ? body.gastosExtrasJson
+            : JSON.stringify(Array.isArray(body.gastosExtras) ? body.gastosExtras : []),
       },
       create: {
         id: 1,
         ...PARAMETROS_DEFAULT,
+        gastosExtrasJson: "[]",
       },
     });
     return NextResponse.json(config);
