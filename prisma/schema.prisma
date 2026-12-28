@@ -77,3 +77,18 @@ model Client {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+model SupplyEntry {
+  id                 String   @id @default(cuid())
+  fecha              String
+  tipo               String   // "alimento" | "empaque"
+  cantidadPaquetes   Float    // sacos o bultos
+  unidadesPorPaquete Float    // kg por saco (ej. 40) o separadores por bulto (ej. 144)
+  totalUnidades      Float    // total kg o total separadores
+  costoTotal         Float    @default(0)
+  notas              String   @default("")
+  createdAt          DateTime @default(now())
+
+  @@index([fecha])
+  @@index([tipo])
+}

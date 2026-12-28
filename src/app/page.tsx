@@ -5,6 +5,7 @@ import {
   Calculator,
   ClipboardList,
   Download,
+  Package,
   Pencil,
   Plus,
   RotateCcw,
@@ -28,12 +29,18 @@ import {
   RegistroDiarioCompleto,
   RegistroDiarioInput,
   SaleRecordInput,
+  SupplyEntryInput,
   TipoGastoExtra,
 } from "@/lib/eggCalculator";
 
 const GALPONES_DEFAULT = ["Galpón 1", "Galpón 2", "Galpón 3"];
 
-type TabType = "calculadora" | "historial" | "ventas" | "parametros";
+type TabType =
+  | "calculadora"
+  | "historial"
+  | "ventas"
+  | "insumos"
+  | "parametros";
 
 function formatUSD(value: number, decimals = 2): string {
   return `$${value.toLocaleString("en-US", {
@@ -112,18 +119,34 @@ export default function HomePage() {
   const [clienteNotas, setClienteNotas] = useState<string>("");
   const [guardandoCliente, setGuardandoCliente] = useState(false);
 
+  // Supplies (Alimento y Empaque) state
+  const [insumos, setInsumos] = useState<SupplyEntryInput[]>([]);
+  const [insumoFecha, setInsumoFecha] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [insumoTipo, setInsumoTipo] = useState<"alimento" | "empaque">(
+    "alimento"
+  );
+  const [insumoPaquetes, setInsumoPaquetes] = useState<string>("");
+  const [insumoUnidadesPorPaquete, setInsumoUnidadesPorPaquete] =
+    useState<string>("40");
+  const [insumoCosto, setInsumoCosto] = useState<string>("");
+  const [insumoNotas, setInsumoNotas] = useState<string>("");
+  const [guardandoInsumo, setGuardandoInsumo] = useState(false);
+
   // Load initial data from PostgreSQL API
   useEffect(() => {
     let cancelled = false;
     async function cargarTodo() {
       try {
-        const [resCfg, resGalp, resRec, resSales, resClients] =
+        const [resCfg, resGalp, resRec, resSales, resClients, resSupplies] =
           await Promise.all([
             fetch("/api/config"),
             fetch("/api/galpones"),
             fetch("/api/records"),
             fetch("/api/sales"),
             fetch("/api/clients"),
+            fetch("/api/supplies"),
           ]);
 
         if (
@@ -131,19 +154,27 @@ export default function HomePage() {
           !resGalp.ok ||
           !resRec.ok ||
           !resSales.ok ||
-          !resClients.ok
+          !resClients.ok ||
+          !resSupplies.ok
         ) {
           throw new Error("No se pudo conectar con la base de datos.");
         }
 
-        const [cfgData, galpData, recData, salesData, clientsData] =
-          await Promise.all([
-            resCfg.json(),
-            resGalp.json(),
-            resRec.json(),
-            resSales.json(),
-            resClients.json(),
-          ]);
+        const [
+          cfgData,
+          galpData,
+          recData,
+          salesData,
+          clientsData,
+          suppliesData,
+        ] = await Promise.all([
+          resCfg.json(),
+          resGalp.json(),
+          resRec.json(),
+          resSales.json(),
+          resClients.json(),
+          resSupplies.json(),
+        ]);
 
         if (cancelled) return;
         setParams({ ...PARAMETROS_DEFAULT, ...cfgData });
@@ -162,6 +193,9 @@ export default function HomePage() {
             setModoClienteVenta("registrado");
             setVentaCliente(clientsData[0].nombre);
           }
+        }
+        if (Array.isArray(suppliesData)) {
+          setInsumos(suppliesData);
         }
         setErrorDb(null);
       } catch (err) {
@@ -765,6 +799,113 @@ export default function HomePage() {
     URL.revokeObjectURL(url);
   }
 
+  // Supplies inventory calculations (Alimento kg & Empaque separadores)
+  const inventarioInsumos = useMemo(() => {
+    const alimentoCompradoKg = insumos
+      .filter((i) => i.tipo === "alimento")
+      .reduce((acc, i) => acc + (i.totalUnidades || 0), 0);
+    const alimentoConsumidoKg = registros.reduce(
+      (acc, r) => acc + (r.consumoKg || 0),
+      0
+    );
+    const alimentoDisponibleKg = alimentoCompradoKg - alimentoConsumidoKg;
+    const alimentoSacosEquiv = alimentoDisponibleKg / 40;
+
+    // Average daily farm feed consumption across logged dates
+    const fechasUnicas = new Set(registros.map((r) => r.fecha).filter(Boolean));
+    const consumoDiarioProm =
+      fechasUnicas.size > 0 ? alimentoConsumidoKg / fechasUnicas.size : 0;
+    const diasAlimentoRestante =
+      consumoDiarioProm > 0 && alimentoDisponibleKg > 0
+        ? alimentoDisponibleKg / consumoDiarioProm
+        : 0;
+
+    const empaqueCompradoUnid = insumos
+      .filter((i) => i.tipo === "empaque")
+      .reduce((acc, i) => acc + (i.totalUnidades || 0), 0);
+    const sepPorCaja = Math.max(0, params.separadoresPorCaja || 14);
+    const unidPorBulto = Math.max(1, params.unidadesPorBulto || 144);
+    const empaqueConsumidoUnid = totalCajasProducidasGlobal * sepPorCaja;
+    const empaqueDisponibleUnid = empaqueCompradoUnid - empaqueConsumidoUnid;
+    const empaqueBultosEquiv = empaqueDisponibleUnid / unidPorBulto;
+    const cajasPosiblesEmpacar =
+      sepPorCaja > 0 && empaqueDisponibleUnid > 0
+        ? empaqueDisponibleUnid / sepPorCaja
+        : 0;
+
+    return {
+      alimentoCompradoKg,
+      alimentoConsumidoKg,
+      alimentoDisponibleKg,
+      alimentoSacosEquiv,
+      diasAlimentoRestante,
+      empaqueCompradoUnid,
+      empaqueConsumidoUnid,
+      empaqueDisponibleUnid,
+      empaqueBultosEquiv,
+      cajasPosiblesEmpacar,
+    };
+  }, [
+    insumos,
+    registros,
+    totalCajasProducidasGlobal,
+    params.separadoresPorCaja,
+    params.unidadesPorBulto,
+  ]);
+
+  async function handleGuardarInsumo(e: React.FormEvent) {
+    e.preventDefault();
+    setGuardandoInsumo(true);
+    try {
+      const res = await fetch("/api/supplies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fecha: insumoFecha,
+          tipo: insumoTipo,
+          cantidadPaquetes: Number(insumoPaquetes) || 0,
+          unidadesPorPaquete: Number(insumoUnidadesPorPaquete) || 40,
+          costoTotal: Number(insumoCosto) || 0,
+          notas: insumoNotas.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error("No se pudo guardar el ingreso");
+      const created: SupplyEntryInput = await res.json();
+      setInsumos((prev) => [created, ...prev]);
+      setInsumoPaquetes("");
+      setInsumoCosto("");
+      setInsumoNotas("");
+      mostrarAviso(
+        insumoTipo === "alimento"
+          ? "Entrada de alimento agregada al inventario"
+          : "Entrada de empaque agregada al inventario"
+      );
+    } catch (err) {
+      mostrarAviso(
+        err instanceof Error ? err.message : "Error al guardar insumo"
+      );
+    } finally {
+      setGuardandoInsumo(false);
+    }
+  }
+
+  async function handleEliminarInsumo(id: string) {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("¿Seguro que deseas borrar esta entrada de inventario?")
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/supplies/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Error al eliminar");
+      setInsumos((prev) => prev.filter((i) => i.id !== id));
+      mostrarAviso("Entrada eliminada");
+    } catch {
+      mostrarAviso("No se pudo eliminar la entrada");
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#faf7f2] text-[#1f1b16] pb-12">
       {/* Header */}
@@ -787,11 +928,11 @@ export default function HomePage() {
           </div>
 
           {/* Nav Tabs */}
-          <nav className="grid grid-cols-4 gap-1 rounded-xl bg-stone-100 p-1">
+          <nav className="grid grid-cols-5 gap-1 rounded-xl bg-stone-100 p-1">
             <button
               type="button"
               onClick={() => setTab("calculadora")}
-              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition sm:flex-row sm:gap-1.5 sm:px-2.5 sm:py-2 sm:text-xs ${
                 tab === "calculadora"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
@@ -803,7 +944,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setTab("historial")}
-              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition sm:flex-row sm:gap-1.5 sm:px-2.5 sm:py-2 sm:text-xs ${
                 tab === "historial"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
@@ -815,7 +956,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setTab("ventas")}
-              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition sm:flex-row sm:gap-1.5 sm:px-2.5 sm:py-2 sm:text-xs ${
                 tab === "ventas"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
@@ -826,8 +967,20 @@ export default function HomePage() {
             </button>
             <button
               type="button"
+              onClick={() => setTab("insumos")}
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition sm:flex-row sm:gap-1.5 sm:px-2.5 sm:py-2 sm:text-xs ${
+                tab === "insumos"
+                  ? "bg-white text-amber-700 shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <Package className="h-4 w-4 shrink-0" />
+              <span>Insumos</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab("parametros")}
-              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition sm:flex-row sm:gap-1.5 sm:px-2.5 sm:py-2 sm:text-xs ${
                 tab === "parametros"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
@@ -2557,6 +2710,330 @@ export default function HomePage() {
             )}
               </>
             )}
+          </div>
+        )}
+
+        {/* TAB INSUMOS (ALIMENTO Y EMPAQUE) */}
+        {tab === "insumos" && (
+          <div className="space-y-4">
+            {/* Tarjetas de Inventario en Vivo */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              {/* Alimento */}
+              <div
+                className={`rounded-2xl border p-4 shadow-xs ${
+                  inventarioInsumos.alimentoDisponibleKg < 0
+                    ? "border-rose-200 bg-rose-50/50"
+                    : "border-amber-200 bg-gradient-to-br from-amber-50/80 to-white"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                    Inventario de Alimento
+                  </h3>
+                  {inventarioInsumos.diasAlimentoRestante > 0 && (
+                    <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                      ~{Math.floor(inventarioInsumos.diasAlimentoRestante)} días
+                      restantes
+                    </span>
+                  )}
+                </div>
+                <p className="mt-2 text-3xl font-extrabold text-stone-900">
+                  {inventarioInsumos.alimentoDisponibleKg.toLocaleString(
+                    "en-US",
+                    { maximumFractionDigits: 1 }
+                  )}{" "}
+                  <span className="text-sm font-semibold text-stone-600">
+                    kg
+                  </span>
+                </p>
+                <p className="text-xs font-semibold text-stone-600">
+                  Equivale a{" "}
+                  {inventarioInsumos.alimentoSacosEquiv.toFixed(1)} sacos (de
+                  40 kg)
+                </p>
+                <div className="mt-3 flex justify-between border-t border-amber-200/60 pt-2 text-[11px] text-stone-500">
+                  <span>
+                    Comprado:{" "}
+                    <strong className="text-stone-800">
+                      {inventarioInsumos.alimentoCompradoKg.toLocaleString(
+                        "en-US"
+                      )}{" "}
+                      kg
+                    </strong>
+                  </span>
+                  <span>
+                    Consumido en galpones:{" "}
+                    <strong className="text-stone-800">
+                      {inventarioInsumos.alimentoConsumidoKg.toLocaleString(
+                        "en-US"
+                      )}{" "}
+                      kg
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* Material de Empaque */}
+              <div
+                className={`rounded-2xl border p-4 shadow-xs ${
+                  inventarioInsumos.empaqueDisponibleUnid < 0
+                    ? "border-rose-200 bg-rose-50/50"
+                    : "border-emerald-200 bg-gradient-to-br from-emerald-50/60 to-white"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                    Material de Empaque (Separadores)
+                  </h3>
+                  {inventarioInsumos.cajasPosiblesEmpacar > 0 && (
+                    <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+                      Alcanza para ~
+                      {Math.floor(inventarioInsumos.cajasPosiblesEmpacar)} cajas
+                    </span>
+                  )}
+                </div>
+                <p className="mt-2 text-3xl font-extrabold text-stone-900">
+                  {Math.round(
+                    inventarioInsumos.empaqueDisponibleUnid
+                  ).toLocaleString("en-US")}{" "}
+                  <span className="text-sm font-semibold text-stone-600">
+                    unid.
+                  </span>
+                </p>
+                <p className="text-xs font-semibold text-stone-600">
+                  Equivale a {inventarioInsumos.empaqueBultosEquiv.toFixed(1)}{" "}
+                  bultos (de {params.unidadesPorBulto} unid.)
+                </p>
+                <div className="mt-3 flex justify-between border-t border-emerald-200/60 pt-2 text-[11px] text-stone-500">
+                  <span>
+                    Comprado:{" "}
+                    <strong className="text-stone-800">
+                      {Math.round(
+                        inventarioInsumos.empaqueCompradoUnid
+                      ).toLocaleString("en-US")}{" "}
+                      unid.
+                    </strong>
+                  </span>
+                  <span>
+                    Usado ({params.separadoresPorCaja}/caja):{" "}
+                    <strong className="text-stone-800">
+                      {Math.round(
+                        inventarioInsumos.empaqueConsumidoUnid
+                      ).toLocaleString("en-US")}{" "}
+                      unid.
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Formulario de entrada / compra */}
+            <form
+              onSubmit={handleGuardarInsumo}
+              className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <h2 className="text-base font-bold text-stone-900">
+                Registrar entrada / compra de insumo
+              </h2>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={insumoFecha}
+                    onChange={(e) => setInsumoFecha(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Tipo de Insumo
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-stone-100 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInsumoTipo("alimento");
+                        setInsumoUnidadesPorPaquete("40");
+                      }}
+                      className={`rounded-lg py-2 text-xs font-bold transition ${
+                        insumoTipo === "alimento"
+                          ? "bg-white text-amber-700 shadow-xs"
+                          : "text-stone-600"
+                      }`}
+                    >
+                      Alimento (Sacos → Kg)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInsumoTipo("empaque");
+                        setInsumoUnidadesPorPaquete(
+                          String(params.unidadesPorBulto || 144)
+                        );
+                      }}
+                      className={`rounded-lg py-2 text-xs font-bold transition ${
+                        insumoTipo === "empaque"
+                          ? "bg-white text-emerald-700 shadow-xs"
+                          : "text-stone-600"
+                      }`}
+                    >
+                      Empaque (Bultos → Unid.)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    {insumoTipo === "alimento"
+                      ? "Cantidad de sacos"
+                      : "Cantidad de bultos"}
+                  </label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    value={insumoPaquetes}
+                    onChange={(e) => setInsumoPaquetes(e.target.value)}
+                    placeholder={insumoTipo === "alimento" ? "Ej: 1000" : "Ej: 10"}
+                    required
+                    className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    {insumoTipo === "alimento"
+                      ? "Kg por saco"
+                      : "Unid. por bulto"}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={insumoUnidadesPorPaquete}
+                    onChange={(e) => setInsumoUnidadesPorPaquete(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Total que ingresa
+                  </label>
+                  <div className="flex h-[38px] items-center rounded-xl border border-stone-200 bg-stone-50 px-3 text-sm font-extrabold text-stone-900">
+                    {(
+                      (Number(insumoPaquetes) || 0) *
+                      (Number(insumoUnidadesPorPaquete) || 0)
+                    ).toLocaleString("en-US")}{" "}
+                    {insumoTipo === "alimento" ? "kg" : "unid."}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Costo total ($) <span className="font-normal">(opc.)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={insumoCosto}
+                    onChange={(e) => setInsumoCosto(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Notas / Proveedor (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={insumoNotas}
+                    onChange={(e) => setInsumoNotas(e.target.value)}
+                    placeholder="Ej: Gandola #2, Proveedor..."
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={guardandoInsumo}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>
+                    {guardandoInsumo ? "Guardando..." : "Registrar entrada"}
+                  </span>
+                </button>
+              </div>
+            </form>
+
+            {/* Historial de entradas de insumos */}
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
+              <h3 className="mb-3 text-sm font-bold text-stone-900">
+                Historial de entradas de Alimento y Empaque ({insumos.length})
+              </h3>
+              {insumos.length === 0 ? (
+                <p className="py-4 text-center text-xs text-stone-500">
+                  No has registrado compras de alimento o empaque todavía.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {insumos.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-stone-100 bg-stone-50/70 px-3 py-2.5 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              item.tipo === "alimento"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {item.tipo === "alimento" ? "Alimento" : "Empaque"}
+                          </span>
+                          <span className="font-bold text-stone-900">
+                            {item.totalUnidades.toLocaleString("en-US")}{" "}
+                            {item.tipo === "alimento" ? "kg" : "unid."}
+                          </span>
+                          <span className="text-stone-500">
+                            ({item.cantidadPaquetes}{" "}
+                            {item.tipo === "alimento" ? "sacos" : "bultos"} ×{" "}
+                            {item.unidadesPorPaquete})
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-stone-500">
+                          {item.fecha}
+                          {item.costoTotal > 0
+                            ? ` • Costo: ${formatUSD(item.costoTotal)}`
+                            : ""}
+                          {item.notas ? ` • ${item.notas}` : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleEliminarInsumo(item.id)}
+                        className="rounded-lg p-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                        title="Eliminar"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

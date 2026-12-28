@@ -553,6 +553,17 @@ export interface ClientInput {
   notas: string;
 }
 
+export interface SupplyEntryInput {
+  id: string;
+  fecha: string;
+  tipo: "alimento" | "empaque" | string;
+  cantidadPaquetes: number;
+  unidadesPorPaquete: number;
+  totalUnidades: number;
+  costoTotal: number;
+  notas: string;
+}
+
 export function exportarVentasCSV(
   ventas: SaleRecordInput[],
   costoPromedioCaja: number
