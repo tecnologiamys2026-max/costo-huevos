@@ -1843,14 +1843,51 @@ export default function HomePage() {
                   </p>
                 )}
               </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-                <p className="text-xs font-medium text-emerald-800">
-                  Ganancia Neta Est.
-                </p>
-                <p className="mt-1 text-2xl font-extrabold text-emerald-950">
+              <div
+                className={`rounded-xl border p-3.5 ${
+                  resumenVentas.gananciaEstimada >= 0
+                    ? "border-emerald-200 bg-emerald-50/70"
+                    : "border-rose-300 bg-rose-50/80"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p
+                    className={`text-xs font-medium ${
+                      resumenVentas.gananciaEstimada >= 0
+                        ? "text-emerald-800"
+                        : "text-rose-800"
+                    }`}
+                  >
+                    Ganancia Neta Est.
+                  </p>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                      resumenVentas.gananciaEstimada >= 0
+                        ? "bg-emerald-200/80 text-emerald-900"
+                        : "bg-rose-200/80 text-rose-900"
+                    }`}
+                  >
+                    {resumenVentas.gananciaEstimada >= 0
+                      ? "En verde"
+                      : "En rojo"}
+                  </span>
+                </div>
+                <p
+                  className={`mt-1 text-2xl font-extrabold ${
+                    resumenVentas.gananciaEstimada >= 0
+                      ? "text-emerald-950"
+                      : "text-rose-950"
+                  }`}
+                >
                   {formatUSD(resumenVentas.gananciaEstimada)}
                 </p>
-                <p className="text-[10px] text-emerald-700">
+                <p
+                  className={`text-[10px] ${
+                    resumenVentas.gananciaEstimada >= 0
+                      ? "text-emerald-700"
+                      : "text-rose-700"
+                  }`}
+                >
                   Base costo: {formatUSD(costoPromedioGlobalCaja)}/caja
                 </p>
               </div>
