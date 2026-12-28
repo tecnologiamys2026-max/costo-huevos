@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   calcularCostoCaja,
+  consolidarGranjaPorFecha,
   exportarRegistrosCSV,
   PARAMETROS_DEFAULT,
   ParametrosGranja,
@@ -25,6 +26,8 @@ import {
 
 const STORAGE_PARAMS_KEY = "costo_huevos_parametros_v1";
 const STORAGE_RECORDS_KEY = "costo_huevos_registros_v1";
+const STORAGE_GALPONES_KEY = "costo_huevos_galpones_v1";
+const GALPONES_DEFAULT = ["Galpón 1", "Galpón 2", "Galpón 3"];
 
 type TabType = "calculadora" | "historial" | "parametros";
 
@@ -43,6 +46,11 @@ export default function HomePage() {
   const [registros, setRegistros] = useState<RegistroDiarioInput[]>([
     REGISTRO_EJEMPLO_EXCEL,
   ]);
+  const [galpones, setGalpones] = useState<string[]>(GALPONES_DEFAULT);
+  const [nuevoGalponNombre, setNuevoGalponNombre] = useState<string>("");
+  const [vistaHistorial, setVistaHistorial] = useState<"granja" | "galpon">(
+    "granja"
+  );
 
   // Form state
   const [editId, setEditId] = useState<string | null>(null);
@@ -75,6 +83,13 @@ export default function HomePage() {
           setRegistros(parsed);
         }
       }
+      const savedGalpones = localStorage.getItem(STORAGE_GALPONES_KEY);
+      if (savedGalpones) {
+        const parsedG = JSON.parse(savedGalpones);
+        if (Array.isArray(parsedG) && parsedG.length > 0) {
+          setGalpones(parsedG);
+        }
+      }
     } catch {
       // Ignore corrupt localStorage
     }
@@ -91,6 +106,11 @@ export default function HomePage() {
     if (!hydrated) return;
     localStorage.setItem(STORAGE_RECORDS_KEY, JSON.stringify(registros));
   }, [registros, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    localStorage.setItem(STORAGE_GALPONES_KEY, JSON.stringify(galpones));
+  }, [galpones, hydrated]);
 
   // Live preview calculation
   const preview = useMemo(() => {
@@ -120,9 +140,48 @@ export default function HomePage() {
   }, [registros, params]);
 
   const galponesUnicos = useMemo(() => {
-    const set = new Set(registros.map((r) => r.galpon.trim()).filter(Boolean));
+    const set = new Set([
+      ...galpones,
+      ...registros.map((r) => r.galpon.trim()).filter(Boolean),
+    ]);
     return Array.from(set);
-  }, [registros]);
+  }, [galpones, registros]);
+
+  const consolidadoGranja = useMemo(
+    () => consolidarGranjaPorFecha(registros, params),
+    [registros, params]
+  );
+
+  function seleccionarGalpon(nombreGalpon: string) {
+    setGalpon(nombreGalpon);
+    if (editId) return;
+    const ultimoDeEseGalpon = [...registros]
+      .filter((r) => r.galpon === nombreGalpon)
+      .sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
+    if (ultimoDeEseGalpon) {
+      const avesRestantes = Math.max(
+        0,
+        ultimoDeEseGalpon.aves - (ultimoDeEseGalpon.mortalidad || 0)
+      );
+      setAves(String(avesRestantes));
+      setEdadSemanas(String(ultimoDeEseGalpon.edadSemanas));
+    } else {
+      setAves("");
+      setProduccionHuevos("");
+      setConsumoKg("");
+      setMortalidad("0");
+    }
+  }
+
+  function agregarGalpon() {
+    const limpio = nuevoGalponNombre.trim();
+    if (!limpio) return;
+    if (!galpones.includes(limpio)) {
+      setGalpones((prev) => [...prev, limpio]);
+    }
+    seleccionarGalpon(limpio);
+    setNuevoGalponNombre("");
+  }
 
   const registrosFiltrados = useMemo(() => {
     if (filtroGalpon === "TODOS") return registrosCompletos;
@@ -339,7 +398,48 @@ export default function HomePage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {/* Selector rápido de Galpón */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-stone-600">
+                  Selecciona el Galpón
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {galponesUnicos.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => seleccionarGalpon(g)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                        galpon === g
+                          ? "bg-amber-600 text-white shadow-xs"
+                          : "border border-stone-300 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={nuevoGalponNombre}
+                      onChange={(e) => setNuevoGalponNombre(e.target.value)}
+                      placeholder="+ Otro galpón"
+                      className="w-28 rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    {nuevoGalponNombre.trim() && (
+                      <button
+                        type="button"
+                        onClick={agregarGalpon}
+                        className="rounded-xl bg-stone-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-stone-900"
+                      >
+                        Añadir
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-stone-600">
                     Fecha
@@ -353,18 +453,6 @@ export default function HomePage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-stone-600">
-                    Galpón / Lote
-                  </label>
-                  <input
-                    type="text"
-                    value={galpon}
-                    onChange={(e) => setGalpon(e.target.value)}
-                    placeholder="Ej: Galpón 1"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
                   <label className="mb-1 block text-xs font-semibold text-stone-600">
                     Edad (semanas)
                   </label>
@@ -700,24 +788,48 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Filter + Export */}
+            {/* View toggle + Filter + Export */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-3.5">
-              <div className="flex items-center gap-2">
-                <label className="text-xs font-semibold text-stone-600">
-                  Filtrar Galpón:
-                </label>
-                <select
-                  value={filtroGalpon}
-                  onChange={(e) => setFiltroGalpon(e.target.value)}
-                  className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="TODOS">Todos</option>
-                  {galponesUnicos.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setVistaHistorial("granja")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      vistaHistorial === "granja"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900"
+                    }`}
+                  >
+                    Granja Completa (por día)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVistaHistorial("galpon")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      vistaHistorial === "galpon"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900"
+                    }`}
+                  >
+                    Detalle por Galpón
+                  </button>
+                </div>
+
+                {vistaHistorial === "galpon" && (
+                  <select
+                    value={filtroGalpon}
+                    onChange={(e) => setFiltroGalpon(e.target.value)}
+                    className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="TODOS">Todos los galpones</option>
+                    {galponesUnicos.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <button
@@ -732,7 +844,90 @@ export default function HomePage() {
             </div>
 
             {/* Records list */}
-            {registrosFiltrados.length === 0 ? (
+            {vistaHistorial === "granja" ? (
+              consolidadoGranja.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
+                  No hay registros guardados todavía. Agrega tus galpones en la
+                  pestaña Cálculo.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-amber-200 bg-white shadow-sm">
+                  <div className="border-b border-amber-100 bg-amber-50/70 px-4 py-2.5 text-xs font-semibold text-amber-900">
+                    Consolidado diario de toda la granja (suma todos los galpones registrados en la misma fecha y divide el personal entre el total de cajas de la granja)
+                  </div>
+                  <table className="w-full min-w-[780px] text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
+                      <tr>
+                        <th className="px-3 py-3">Fecha / Galpones</th>
+                        <th className="px-3 py-3">Total Aves</th>
+                        <th className="px-3 py-3">Producción Total</th>
+                        <th className="px-3 py-3">Alimento</th>
+                        <th className="px-3 py-3">Personal</th>
+                        <th className="px-3 py-3">Empaque</th>
+                        <th className="px-3 py-3">Gallina</th>
+                        <th className="px-3 py-3 text-amber-800">
+                          Costo Real / Caja
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {consolidadoGranja.map((d) => (
+                        <tr key={d.fecha} className="hover:bg-amber-50/30">
+                          <td className="px-3 py-3">
+                            <div className="font-bold text-stone-900">
+                              {d.fecha}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {d.galpones.length} galpón(es):{" "}
+                              {d.galpones.join(", ")}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">{d.totalAves}</div>
+                            {d.totalMortalidad > 0 && (
+                              <div className="text-[11px] text-rose-600">
+                                -{d.totalMortalidad} mort.
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-semibold">
+                              {d.resultado.cajasProducidas.toFixed(2)} cajas
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {d.totalProduccion} h (
+                              {d.resultado.porcentajePostura.toFixed(1)}%)
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">
+                              {formatUSD(d.resultado.costoAlimentoPorCaja)}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {d.resultado.kilosPorCaja.toFixed(1)} kg/c
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(d.resultado.costoPersonalPorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(d.resultado.costoEmpaquePorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(d.resultado.costoAmortizacionPorCaja)}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="inline-block rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
+                              {formatUSD(d.resultado.costoTotalPorCaja)}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : registrosFiltrados.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
                 No hay registros guardados todavía. Agrega el primero en la
                 pestaña Cálculo.

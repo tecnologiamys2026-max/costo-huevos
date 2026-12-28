@@ -206,3 +206,73 @@ export function exportarRegistrosCSV(registros: RegistroDiarioCompleto[]): strin
 
   return [headers.join(","), ...rows.map((row) => row.join(","))].join("\n");
 }
+
+export interface ConsolidadoDiaGranja {
+  fecha: string;
+  galpones: string[];
+  totalAves: number;
+  totalProduccion: number;
+  totalConsumoKg: number;
+  totalMortalidad: number;
+  resultado: ResultadoCalculo;
+}
+
+export function consolidarGranjaPorFecha(
+  registros: RegistroDiarioInput[],
+  params: ParametrosGranja
+): ConsolidadoDiaGranja[] {
+  const porFecha = new Map<string, RegistroDiarioInput[]>();
+  for (const r of registros) {
+    const lista = porFecha.get(r.fecha) ?? [];
+    lista.push(r);
+    porFecha.set(r.fecha, lista);
+  }
+
+  const resultado: ConsolidadoDiaGranja[] = [];
+  for (const [fecha, items] of porFecha.entries()) {
+    const totalAves = items.reduce((acc, r) => acc + (r.aves || 0), 0);
+    const totalProduccion = items.reduce(
+      (acc, r) => acc + (r.produccionHuevos || 0),
+      0
+    );
+    const totalConsumoKg = items.reduce(
+      (acc, r) => acc + (r.consumoKg || 0),
+      0
+    );
+    const totalMortalidad = items.reduce(
+      (acc, r) => acc + (r.mortalidad || 0),
+      0
+    );
+
+    const sumaCostoGallinaDiario = items.reduce((acc, r) => {
+      const resIndividual = calcularCostoCaja(r, params);
+      return acc + resIndividual.costoGallinaDiarioUsado;
+    }, 0);
+
+    const resGlobal = calcularCostoCaja(
+      {
+        aves: totalAves,
+        produccionHuevos: totalProduccion,
+        consumoKg: totalConsumoKg,
+        costoGallinaDiarioOverride: sumaCostoGallinaDiario,
+      },
+      params
+    );
+
+    const galponesUnicos = Array.from(
+      new Set(items.map((i) => i.galpon.trim()).filter(Boolean))
+    );
+
+    resultado.push({
+      fecha,
+      galpones: galponesUnicos,
+      totalAves,
+      totalProduccion,
+      totalConsumoKg,
+      totalMortalidad,
+      resultado: resGlobal,
+    });
+  }
+
+  return resultado.sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
