@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Settings,
+  ShoppingBag,
   Trash2,
   TrendingUp,
 } from "lucide-react";
@@ -17,18 +18,20 @@ import {
   calcularCostoCaja,
   consolidarGranjaPorFecha,
   exportarRegistrosCSV,
+  exportarVentasCSV,
   GastoExtraFormula,
   PARAMETROS_DEFAULT,
   ParametrosGranja,
   parseGastosExtras,
   RegistroDiarioCompleto,
   RegistroDiarioInput,
+  SaleRecordInput,
   TipoGastoExtra,
 } from "@/lib/eggCalculator";
 
 const GALPONES_DEFAULT = ["Galpón 1", "Galpón 2", "Galpón 3"];
 
-type TabType = "calculadora" | "historial" | "parametros";
+type TabType = "calculadora" | "historial" | "ventas" | "parametros";
 
 function formatUSD(value: number, decimals = 2): string {
   return `$${value.toLocaleString("en-US", {
@@ -77,25 +80,43 @@ export default function HomePage() {
     useState<TipoGastoExtra>("diario_granja");
   const [nuevoGastoDias, setNuevoGastoDias] = useState<string>("7");
 
+  // Sales & inventory state
+  const [ventas, setVentas] = useState<SaleRecordInput[]>([]);
+  const [editVentaId, setEditVentaId] = useState<string | null>(null);
+  const [ventaFecha, setVentaFecha] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [ventaCliente, setVentaCliente] = useState<string>("");
+  const [ventaCajas, setVentaCajas] = useState<string>("");
+  const [ventaPrecio, setVentaPrecio] = useState<string>("");
+  const [ventaEstado, setVentaEstado] = useState<"pagado" | "pendiente">(
+    "pagado"
+  );
+  const [ventaNotas, setVentaNotas] = useState<string>("");
+  const [filtroMesVenta, setFiltroMesVenta] = useState<string>("TODOS");
+  const [guardandoVenta, setGuardandoVenta] = useState(false);
+
   // Load initial data from PostgreSQL API
   useEffect(() => {
     let cancelled = false;
     async function cargarTodo() {
       try {
-        const [resCfg, resGalp, resRec] = await Promise.all([
+        const [resCfg, resGalp, resRec, resSales] = await Promise.all([
           fetch("/api/config"),
           fetch("/api/galpones"),
           fetch("/api/records"),
+          fetch("/api/sales"),
         ]);
 
-        if (!resCfg.ok || !resGalp.ok || !resRec.ok) {
+        if (!resCfg.ok || !resGalp.ok || !resRec.ok || !resSales.ok) {
           throw new Error("No se pudo conectar con la base de datos.");
         }
 
-        const [cfgData, galpData, recData] = await Promise.all([
+        const [cfgData, galpData, recData, salesData] = await Promise.all([
           resCfg.json(),
           resGalp.json(),
           resRec.json(),
+          resSales.json(),
         ]);
 
         if (cancelled) return;
@@ -105,6 +126,9 @@ export default function HomePage() {
         }
         if (Array.isArray(recData)) {
           setRegistros(recData);
+        }
+        if (Array.isArray(salesData)) {
+          setVentas(salesData);
         }
         setErrorDb(null);
       } catch (err) {
@@ -436,6 +460,151 @@ export default function HomePage() {
       ? gananciaPorCaja * preview.cajasProducidas
       : null;
 
+  // Sales & inventory memos & handlers
+  const costoPromedioGlobalCaja = useMemo(() => {
+    const lote = agruparPorPeriodo(registros, params, "lote", "TODOS")[0];
+    return lote ? lote.costoTotalPorCaja : 0;
+  }, [registros, params]);
+
+  const totalCajasProducidasGlobal = useMemo(() => {
+    const huevosPorCaja = Math.max(1, params.huevosPorCaja || 360);
+    return (
+      registros.reduce((acc, r) => acc + (r.produccionHuevos || 0), 0) /
+      huevosPorCaja
+    );
+  }, [registros, params.huevosPorCaja]);
+
+  const totalCajasVendidasGlobal = useMemo(
+    () => ventas.reduce((acc, v) => acc + (v.cajasVendidas || 0), 0),
+    [ventas]
+  );
+
+  const inventarioCajas = totalCajasProducidasGlobal - totalCajasVendidasGlobal;
+
+  const mesesVentasUnicos = useMemo(() => {
+    const set = new Set(ventas.map((v) => v.fecha.slice(0, 7)).filter(Boolean));
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [ventas]);
+
+  const clientesFrecuentes = useMemo(() => {
+    const set = new Set(ventas.map((v) => v.cliente.trim()).filter(Boolean));
+    return Array.from(set);
+  }, [ventas]);
+
+  const ventasFiltradas = useMemo(() => {
+    const ordenadas = [...ventas].sort((a, b) =>
+      b.fecha.localeCompare(a.fecha)
+    );
+    if (filtroMesVenta === "TODOS") return ordenadas;
+    return ordenadas.filter((v) => v.fecha.startsWith(filtroMesVenta));
+  }, [ventas, filtroMesVenta]);
+
+  const resumenVentas = useMemo(() => {
+    const cajas = ventasFiltradas.reduce(
+      (acc, v) => acc + (v.cajasVendidas || 0),
+      0
+    );
+    const totalUsd = ventasFiltradas.reduce(
+      (acc, v) => acc + (v.totalVenta || 0),
+      0
+    );
+    const porCobrarUsd = ventasFiltradas
+      .filter((v) => v.estadoPago === "pendiente")
+      .reduce((acc, v) => acc + (v.totalVenta || 0), 0);
+    const costoEstimado = cajas * costoPromedioGlobalCaja;
+    const gananciaEstimada = totalUsd - costoEstimado;
+    return { cajas, totalUsd, porCobrarUsd, gananciaEstimada };
+  }, [ventasFiltradas, costoPromedioGlobalCaja]);
+
+  async function handleGuardarVenta(e: React.FormEvent) {
+    e.preventDefault();
+    setGuardandoVenta(true);
+    const payload = {
+      fecha: ventaFecha,
+      cliente: ventaCliente.trim() || "Cliente general",
+      cajasVendidas: Number(ventaCajas) || 0,
+      precioPorCaja: Number(ventaPrecio) || 0,
+      estadoPago: ventaEstado,
+      notas: ventaNotas.trim(),
+    };
+
+    try {
+      if (editVentaId) {
+        const res = await fetch(`/api/sales/${editVentaId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("Error al actualizar venta");
+        const updated: SaleRecordInput = await res.json();
+        setVentas((prev) =>
+          prev.map((v) => (v.id === editVentaId ? updated : v))
+        );
+        setEditVentaId(null);
+        mostrarAviso("Venta actualizada en la nube");
+      } else {
+        const res = await fetch("/api/sales", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("Error al guardar venta");
+        const created: SaleRecordInput = await res.json();
+        setVentas((prev) => [created, ...prev]);
+        setVentaCajas("");
+        setVentaNotas("");
+        mostrarAviso("Venta registrada e inventario actualizado");
+      }
+    } catch (err) {
+      mostrarAviso(
+        err instanceof Error ? err.message : "No se pudo guardar la venta"
+      );
+    } finally {
+      setGuardandoVenta(false);
+    }
+  }
+
+  function handleEditarVenta(v: SaleRecordInput) {
+    setEditVentaId(v.id);
+    setVentaFecha(v.fecha);
+    setVentaCliente(v.cliente);
+    setVentaCajas(String(v.cajasVendidas));
+    setVentaPrecio(String(v.precioPorCaja));
+    setVentaEstado(v.estadoPago === "pendiente" ? "pendiente" : "pagado");
+    setVentaNotas(v.notas || "");
+  }
+
+  async function handleEliminarVenta(id: string) {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("¿Seguro que deseas borrar esta venta?")
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/sales/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Error al borrar");
+      setVentas((prev) => prev.filter((v) => v.id !== id));
+      if (editVentaId === id) setEditVentaId(null);
+      mostrarAviso("Venta eliminada");
+    } catch {
+      mostrarAviso("No se pudo eliminar la venta");
+    }
+  }
+
+  function handleDescargarVentasCSV() {
+    const csv = exportarVentasCSV(ventasFiltradas, costoPromedioGlobalCaja);
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ventas-huevosaam-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="min-h-screen bg-[#faf7f2] text-[#1f1b16] pb-12">
       {/* Header */}
@@ -458,41 +627,53 @@ export default function HomePage() {
           </div>
 
           {/* Nav Tabs */}
-          <nav className="grid grid-cols-3 gap-1.5 rounded-xl bg-stone-100 p-1">
+          <nav className="grid grid-cols-4 gap-1 rounded-xl bg-stone-100 p-1">
             <button
               type="button"
               onClick={() => setTab("calculadora")}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
                 tab === "calculadora"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
               }`}
             >
-              <Calculator className="h-4 w-4" />
+              <Calculator className="h-4 w-4 shrink-0" />
               <span>Cálculo</span>
             </button>
             <button
               type="button"
               onClick={() => setTab("historial")}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
                 tab === "historial"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
               }`}
             >
-              <ClipboardList className="h-4 w-4" />
-              <span>Historial ({registros.length})</span>
+              <ClipboardList className="h-4 w-4 shrink-0" />
+              <span>Historial</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("ventas")}
+              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
+                tab === "ventas"
+                  ? "bg-white text-amber-700 shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <ShoppingBag className="h-4 w-4 shrink-0" />
+              <span>Ventas</span>
             </button>
             <button
               type="button"
               onClick={() => setTab("parametros")}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-sm ${
                 tab === "parametros"
                   ? "bg-white text-amber-700 shadow-sm"
                   : "text-stone-600 hover:text-stone-900"
               }`}
             >
-              <Settings className="h-4 w-4" />
+              <Settings className="h-4 w-4 shrink-0" />
               <span>Precios</span>
             </button>
           </nav>
@@ -1496,6 +1677,394 @@ export default function HomePage() {
                           </td>
                         </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB VENTAS E INVENTARIO */}
+        {tab === "ventas" && (
+          <div className="space-y-4">
+            {/* KPIs */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
+                <p className="text-xs font-medium text-amber-800">
+                  Inventario Disponible
+                </p>
+                <p className="mt-1 text-2xl font-extrabold text-stone-900">
+                  {inventarioCajas.toFixed(2)}{" "}
+                  <span className="text-xs font-semibold text-stone-600">
+                    cajas
+                  </span>
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Cajas Vendidas</p>
+                <p className="mt-1 text-2xl font-extrabold text-stone-900">
+                  {resumenVentas.cajas.toFixed(2)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-3.5">
+                <p className="text-xs text-stone-500">Total Vendido</p>
+                <p className="mt-1 text-2xl font-extrabold text-stone-900">
+                  {formatUSD(resumenVentas.totalUsd)}
+                </p>
+                {resumenVentas.porCobrarUsd > 0 && (
+                  <p className="text-[11px] font-semibold text-rose-600">
+                    Por cobrar: {formatUSD(resumenVentas.porCobrarUsd)}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <p className="text-xs font-medium text-emerald-800">
+                  Ganancia Neta Est.
+                </p>
+                <p className="mt-1 text-2xl font-extrabold text-emerald-950">
+                  {formatUSD(resumenVentas.gananciaEstimada)}
+                </p>
+                <p className="text-[10px] text-emerald-700">
+                  Base costo: {formatUSD(costoPromedioGlobalCaja)}/caja
+                </p>
+              </div>
+            </div>
+
+            {/* Form Registrar Venta */}
+            <form
+              onSubmit={handleGuardarVenta}
+              className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-stone-900">
+                  {editVentaId ? "Editar venta" : "Registrar nueva venta"}
+                </h2>
+                {editVentaId && (
+                  <button
+                    type="button"
+                    onClick={() => setEditVentaId(null)}
+                    className="text-xs font-medium text-stone-500 underline"
+                  >
+                    Cancelar edición
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={ventaFecha}
+                    onChange={(e) => setVentaFecha(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Cliente
+                  </label>
+                  <input
+                    type="text"
+                    list="clientes-sugeridos"
+                    value={ventaCliente}
+                    onChange={(e) => setVentaCliente(e.target.value)}
+                    placeholder="Nombre del cliente o bodega"
+                    required
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                  <datalist id="clientes-sugeridos">
+                    {clientesFrecuentes.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Cajas vendidas
+                  </label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    value={ventaCajas}
+                    onChange={(e) => setVentaCajas(e.target.value)}
+                    placeholder="Ej: 10"
+                    required
+                    className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Precio por caja ($)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={ventaPrecio}
+                    onChange={(e) => setVentaPrecio(e.target.value)}
+                    placeholder="Ej: 52.00"
+                    required
+                    className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Estado de pago
+                  </label>
+                  <select
+                    value={ventaEstado}
+                    onChange={(e) =>
+                      setVentaEstado(
+                        e.target.value === "pendiente" ? "pendiente" : "pagado"
+                      )
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="pagado">Pagado</option>
+                    <option value="pendiente">Pendiente (crédito)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Total Venta ($)
+                  </label>
+                  <div className="flex h-[38px] items-center rounded-xl border border-stone-200 bg-stone-50 px-3 text-sm font-extrabold text-stone-900">
+                    {formatUSD(
+                      (Number(ventaCajas) || 0) * (Number(ventaPrecio) || 0)
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Notas (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={ventaNotas}
+                    onChange={(e) => setVentaNotas(e.target.value)}
+                    placeholder="Ej: Pago móvil, transferencia, entrega en..."
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={guardandoVenta}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>
+                    {guardandoVenta
+                      ? "Guardando..."
+                      : editVentaId
+                      ? "Actualizar venta"
+                      : "Guardar venta"}
+                  </span>
+                </button>
+              </div>
+            </form>
+
+            {/* Filtro por mes + Exportar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-3.5">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-stone-600">
+                  Filtrar por Mes:
+                </label>
+                <select
+                  value={filtroMesVenta}
+                  onChange={(e) => setFiltroMesVenta(e.target.value)}
+                  className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <option value="TODOS">Todos los meses</option>
+                  {mesesVentasUnicos.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDescargarVentasCSV}
+                disabled={ventasFiltradas.length === 0}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-40"
+              >
+                <Download className="h-4 w-4" />
+                <span>Exportar Ventas (CSV)</span>
+              </button>
+            </div>
+
+            {/* Lista de ventas */}
+            {ventasFiltradas.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
+                No hay ventas registradas todavía. Registra la primera arriba.
+              </div>
+            ) : (
+              <>
+                <div className="space-y-3 sm:hidden">
+                  {ventasFiltradas.map((v) => {
+                    const gananciaV =
+                      v.totalVenta - v.cajasVendidas * costoPromedioGlobalCaja;
+                    return (
+                      <div
+                        key={v.id}
+                        className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-bold text-stone-900">
+                              {v.cliente}
+                            </div>
+                            <div className="text-xs text-stone-500">
+                              {v.fecha} • {v.cajasVendidas.toFixed(2)} cajas ×{" "}
+                              {formatUSD(v.precioPorCaja)}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
+                              {formatUSD(v.totalVenta)}
+                            </span>
+                            <div className="mt-1 text-[11px] font-semibold">
+                              {v.estadoPago === "pendiente" ? (
+                                <span className="text-rose-600">
+                                  Pendiente
+                                </span>
+                              ) : (
+                                <span className="text-emerald-700">Pagado</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-2 text-xs text-stone-600">
+                          Ganancia est.:{" "}
+                          <strong
+                            className={
+                              gananciaV >= 0
+                                ? "text-emerald-700"
+                                : "text-rose-600"
+                            }
+                          >
+                            {formatUSD(gananciaV)}
+                          </strong>
+                        </div>
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleEditarVenta(v)}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white py-2 text-xs font-bold text-stone-700"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEliminarVenta(v.id)}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-bold text-rose-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Borrar</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm sm:block">
+                  <table className="w-full min-w-[740px] text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
+                      <tr>
+                        <th className="px-3 py-3">Fecha / Cliente</th>
+                        <th className="px-3 py-3">Cajas</th>
+                        <th className="px-3 py-3">Precio/Caja</th>
+                        <th className="px-3 py-3">Total Venta</th>
+                        <th className="px-3 py-3">Ganancia Est.</th>
+                        <th className="px-3 py-3">Estado</th>
+                        <th className="px-3 py-3 text-right">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {ventasFiltradas.map((v) => {
+                        const gananciaV =
+                          v.totalVenta -
+                          v.cajasVendidas * costoPromedioGlobalCaja;
+                        return (
+                          <tr key={v.id} className="hover:bg-amber-50/30">
+                            <td className="px-3 py-3">
+                              <div className="font-bold text-stone-900">
+                                {v.cliente}
+                              </div>
+                              <div className="text-[11px] text-stone-500">
+                                {v.fecha}
+                                {v.notas ? ` • ${v.notas}` : ""}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 font-semibold">
+                              {v.cajasVendidas.toFixed(2)}
+                            </td>
+                            <td className="px-3 py-3">
+                              {formatUSD(v.precioPorCaja)}
+                            </td>
+                            <td className="px-3 py-3 font-bold text-stone-900">
+                              {formatUSD(v.totalVenta)}
+                            </td>
+                            <td className="px-3 py-3 font-bold">
+                              <span
+                                className={
+                                  gananciaV >= 0
+                                    ? "text-emerald-700"
+                                    : "text-rose-600"
+                                }
+                              >
+                                {formatUSD(gananciaV)}
+                              </span>
+                            </td>
+                            <td className="px-3 py-3">
+                              {v.estadoPago === "pendiente" ? (
+                                <span className="rounded-lg bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                                  Pendiente
+                                </span>
+                              ) : (
+                                <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  Pagado
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-right">
+                              <div className="flex justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditarVenta(v)}
+                                  className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                                  title="Editar"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEliminarVenta(v.id)}
+                                  className="rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-600"
+                                  title="Borrar"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

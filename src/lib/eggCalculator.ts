@@ -534,3 +534,49 @@ export function agruparPorPeriodo(
 
   return items.sort((a, b) => b.fechaFin.localeCompare(a.fechaFin));
 }
+
+export interface SaleRecordInput {
+  id: string;
+  fecha: string;
+  cliente: string;
+  cajasVendidas: number;
+  precioPorCaja: number;
+  totalVenta: number;
+  estadoPago: "pagado" | "pendiente" | string;
+  notas?: string;
+}
+
+export function exportarVentasCSV(
+  ventas: SaleRecordInput[],
+  costoPromedioCaja: number
+): string {
+  const headers = [
+    "Fecha",
+    "Cliente",
+    "Cajas Vendidas",
+    "Precio/Caja ($)",
+    "Total Venta ($)",
+    "Costo Prod. Est. ($)",
+    "Ganancia Est. ($)",
+    "Estado Pago",
+    "Notas",
+  ];
+
+  const rows = ventas.map((v) => {
+    const costoEst = v.cajasVendidas * costoPromedioCaja;
+    const gananciaEst = v.totalVenta - costoEst;
+    return [
+      v.fecha,
+      `"${(v.cliente || "").replace(/"/g, '""')}"`,
+      v.cajasVendidas.toFixed(2),
+      v.precioPorCaja.toFixed(2),
+      v.totalVenta.toFixed(2),
+      costoEst.toFixed(2),
+      gananciaEst.toFixed(2),
+      v.estadoPago,
+      `"${(v.notas || "").replace(/"/g, '""')}"`,
+    ];
+  });
+
+  return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+}

@@ -52,3 +52,19 @@ model DailyRecord {
   @@index([fecha])
   @@index([galpon])
 }
+
+model SaleRecord {
+  id            String   @id @default(cuid())
+  fecha         String
+  cliente       String
+  cajasVendidas Float
+  precioPorCaja Float
+  totalVenta    Float
+  estadoPago    String   @default("pagado")
+  notas         String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([fecha])
+  @@index([cliente])
+}
