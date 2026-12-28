@@ -380,6 +380,12 @@ export default function HomePage() {
   }
 
   async function handleEliminar(id: string) {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("¿Seguro que deseas borrar este registro del día?")
+    ) {
+      return;
+    }
     try {
       const res = await fetch(`/api/records/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Error al eliminar");
@@ -1013,7 +1019,7 @@ export default function HomePage() {
                         : "text-stone-600 hover:text-stone-900"
                     }`}
                   >
-                    Detalle Galpón
+                    Editar / Detalle Galpón
                   </button>
                 </div>
 
@@ -1166,6 +1172,7 @@ export default function HomePage() {
                         <th className="px-3 py-3 text-amber-800">
                           Costo Real / Caja
                         </th>
+                        <th className="px-3 py-3 text-right">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
@@ -1219,6 +1226,15 @@ export default function HomePage() {
                               {formatUSD(d.resultado.costoTotalPorCaja)}
                             </span>
                           </td>
+                          <td className="px-3 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setVistaHistorial("galpon")}
+                              className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+                            >
+                              Editar / Borrar
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1231,96 +1247,174 @@ export default function HomePage() {
                 pestaña Cálculo.
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm">
-                <table className="w-full min-w-[780px] text-left text-xs">
-                  <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
-                    <tr>
-                      <th className="px-3 py-3">Fecha / Galpón</th>
-                      <th className="px-3 py-3">Aves</th>
-                      <th className="px-3 py-3">Prod. (% / Cajas)</th>
-                      <th className="px-3 py-3">Alimento</th>
-                      <th className="px-3 py-3">Personal</th>
-                      <th className="px-3 py-3">Empaque</th>
-                      <th className="px-3 py-3">Gallina</th>
-                      <th className="px-3 py-3 text-amber-800">Total/Caja</th>
-                      <th className="px-3 py-3 text-right">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {registrosFiltrados.map((r) => (
-                      <tr key={r.id} className="hover:bg-amber-50/30">
-                        <td className="px-3 py-3">
-                          <div className="font-bold text-stone-900">
-                            {r.fecha}
+              <>
+                {/* Vista tarjetas para teléfono (botones Editar / Borrar siempre visibles) */}
+                <div className="space-y-3 sm:hidden">
+                  {registrosFiltrados.map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-stone-900">
+                            {r.fecha} · {r.galpon}
                           </div>
-                          <div className="text-[11px] text-stone-500">
-                            {r.galpon} • Sem {r.edadSemanas}
+                          <div className="text-xs text-stone-500">
+                            Sem {r.edadSemanas} • {r.aves} aves
+                            {r.mortalidad > 0 ? ` (-${r.mortalidad} mort.)` : ""}
                           </div>
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="font-medium">{r.aves}</div>
-                          {r.mortalidad > 0 && (
-                            <div className="text-[11px] text-rose-600">
-                              -{r.mortalidad} mort.
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="font-semibold">
+                        </div>
+                        <span className="rounded-xl bg-amber-100 px-2.5 py-1 text-sm font-extrabold text-amber-900">
+                          {formatUSD(r.resultado.costoTotalPorCaja)}/caja
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-stone-50 p-2.5 text-xs text-stone-600">
+                        <div>
+                          Prod.:{" "}
+                          <strong className="text-stone-900">
                             {r.resultado.cajasProducidas.toFixed(2)} cajas
-                          </div>
-                          <div className="text-[11px] text-stone-500">
-                            {r.produccionHuevos} h (
-                            {r.resultado.porcentajePostura.toFixed(1)}%)
-                          </div>
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="font-medium">
+                          </strong>{" "}
+                          ({r.resultado.porcentajePostura.toFixed(1)}%)
+                        </div>
+                        <div>
+                          Alimento:{" "}
+                          <strong className="text-stone-900">
                             {formatUSD(r.resultado.costoAlimentoPorCaja)}
-                          </div>
-                          <div className="text-[11px] text-stone-500">
-                            {r.resultado.kilosPorCaja.toFixed(1)} kg/c
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 font-medium">
-                          {formatUSD(r.resultado.costoPersonalPorCaja)}
-                        </td>
-                        <td className="px-3 py-3 font-medium">
-                          {formatUSD(r.resultado.costoEmpaquePorCaja)}
-                        </td>
-                        <td className="px-3 py-3 font-medium">
-                          {formatUSD(r.resultado.costoAmortizacionPorCaja)}
-                        </td>
-                        <td className="px-3 py-3">
-                          <span className="inline-block rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
-                            {formatUSD(r.resultado.costoTotalPorCaja)}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-right">
-                          <div className="flex justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleEditar(r)}
-                              title="Editar"
-                              className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleEliminar(r.id)}
-                              title="Eliminar"
-                              className="rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </td>
+                          </strong>
+                        </div>
+                        <div>
+                          Personal:{" "}
+                          <strong className="text-stone-900">
+                            {formatUSD(r.resultado.costoPersonalPorCaja)}
+                          </strong>
+                        </div>
+                        <div>
+                          Gallina + Emp.:{" "}
+                          <strong className="text-stone-900">
+                            {formatUSD(
+                              r.resultado.costoAmortizacionPorCaja +
+                                r.resultado.costoEmpaquePorCaja
+                            )}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleEditar(r)}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white py-2 text-xs font-bold text-stone-700 hover:bg-stone-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEliminar(r.id)}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Borrar</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Vista tabla para computadora */}
+                <div className="hidden overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm sm:block">
+                  <table className="w-full min-w-[780px] text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
+                      <tr>
+                        <th className="px-3 py-3">Fecha / Galpón</th>
+                        <th className="px-3 py-3">Aves</th>
+                        <th className="px-3 py-3">Prod. (% / Cajas)</th>
+                        <th className="px-3 py-3">Alimento</th>
+                        <th className="px-3 py-3">Personal</th>
+                        <th className="px-3 py-3">Empaque</th>
+                        <th className="px-3 py-3">Gallina</th>
+                        <th className="px-3 py-3 text-amber-800">Total/Caja</th>
+                        <th className="px-3 py-3 text-right">Acciones</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {registrosFiltrados.map((r) => (
+                        <tr key={r.id} className="hover:bg-amber-50/30">
+                          <td className="px-3 py-3">
+                            <div className="font-bold text-stone-900">
+                              {r.fecha}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {r.galpon} • Sem {r.edadSemanas}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">{r.aves}</div>
+                            {r.mortalidad > 0 && (
+                              <div className="text-[11px] text-rose-600">
+                                -{r.mortalidad} mort.
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-semibold">
+                              {r.resultado.cajasProducidas.toFixed(2)} cajas
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {r.produccionHuevos} h (
+                              {r.resultado.porcentajePostura.toFixed(1)}%)
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">
+                              {formatUSD(r.resultado.costoAlimentoPorCaja)}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {r.resultado.kilosPorCaja.toFixed(1)} kg/c
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(r.resultado.costoPersonalPorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(r.resultado.costoEmpaquePorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(r.resultado.costoAmortizacionPorCaja)}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="inline-block rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
+                              {formatUSD(r.resultado.costoTotalPorCaja)}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="flex justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEditar(r)}
+                                title="Editar"
+                                className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminar(r.id)}
+                                title="Eliminar"
+                                className="rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         )}
