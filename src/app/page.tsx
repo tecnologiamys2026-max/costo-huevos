@@ -95,7 +95,9 @@ export default function HomePage() {
     "pagado"
   );
   const [ventaNotas, setVentaNotas] = useState<string>("");
-  const [filtroMesVenta, setFiltroMesVenta] = useState<string>("TODOS");
+  const [filtroMesVenta, setFiltroMesVenta] = useState<string>(() =>
+    new Date().toISOString().slice(0, 7)
+  );
   const [guardandoVenta, setGuardandoVenta] = useState(false);
   const [vistaVentas, setVistaVentas] = useState<"ventas" | "clientes">(
     "ventas"
@@ -497,6 +499,15 @@ export default function HomePage() {
     return lote ? lote.costoTotalPorCaja : 0;
   }, [registros, params]);
 
+  const resumenMensualMap = useMemo(() => {
+    const lista = agruparPorPeriodo(registros, params, "mes", "TODOS");
+    const map = new Map<string, (typeof lista)[number]>();
+    for (const item of lista) {
+      map.set(item.clave, item);
+    }
+    return map;
+  }, [registros, params]);
+
   const totalCajasProducidasGlobal = useMemo(() => {
     const huevosPorCaja = Math.max(1, params.huevosPorCaja || 360);
     return (
@@ -513,9 +524,27 @@ export default function HomePage() {
   const inventarioCajas = totalCajasProducidasGlobal - totalCajasVendidasGlobal;
 
   const mesesVentasUnicos = useMemo(() => {
-    const set = new Set(ventas.map((v) => v.fecha.slice(0, 7)).filter(Boolean));
+    const mesActual = new Date().toISOString().slice(0, 7);
+    const set = new Set<string>([
+      mesActual,
+      ...ventas.map((v) => v.fecha.slice(0, 7)).filter(Boolean),
+      ...registros.map((r) => r.fecha.slice(0, 7)).filter(Boolean),
+    ]);
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [ventas]);
+  }, [ventas, registros]);
+
+  const cajasProducidasPeriodo = useMemo(() => {
+    if (filtroMesVenta === "TODOS") return totalCajasProducidasGlobal;
+    return resumenMensualMap.get(filtroMesVenta)?.totalCajas ?? 0;
+  }, [filtroMesVenta, totalCajasProducidasGlobal, resumenMensualMap]);
+
+  const costoBasePeriodo = useMemo(() => {
+    if (filtroMesVenta === "TODOS") return costoPromedioGlobalCaja;
+    return (
+      resumenMensualMap.get(filtroMesVenta)?.costoTotalPorCaja ??
+      costoPromedioGlobalCaja
+    );
+  }, [filtroMesVenta, resumenMensualMap, costoPromedioGlobalCaja]);
 
   const clientesFrecuentes = useMemo(() => {
     const set = new Set(ventas.map((v) => v.cliente.trim()).filter(Boolean));
@@ -542,10 +571,16 @@ export default function HomePage() {
     const porCobrarUsd = ventasFiltradas
       .filter((v) => v.estadoPago === "pendiente")
       .reduce((acc, v) => acc + (v.totalVenta || 0), 0);
-    const costoEstimado = cajas * costoPromedioGlobalCaja;
+    const costoEstimado = ventasFiltradas.reduce((acc, v) => {
+      const mesVenta = v.fecha.slice(0, 7);
+      const costoMes =
+        resumenMensualMap.get(mesVenta)?.costoTotalPorCaja ??
+        costoPromedioGlobalCaja;
+      return acc + (v.cajasVendidas || 0) * costoMes;
+    }, 0);
     const gananciaEstimada = totalUsd - costoEstimado;
     return { cajas, totalUsd, porCobrarUsd, gananciaEstimada };
-  }, [ventasFiltradas, costoPromedioGlobalCaja]);
+  }, [ventasFiltradas, resumenMensualMap, costoPromedioGlobalCaja]);
 
   async function handleGuardarVenta(e: React.FormEvent) {
     e.preventDefault();
@@ -1813,11 +1848,39 @@ export default function HomePage() {
         {/* TAB VENTAS E INVENTARIO */}
         {tab === "ventas" && (
           <div className="space-y-4">
+            {/* Selector principal de Mes */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-stone-700">
+                  Período de resumen:
+                </span>
+                <select
+                  value={filtroMesVenta}
+                  onChange={(e) => setFiltroMesVenta(e.target.value)}
+                  className="rounded-xl border border-amber-300 bg-amber-50/50 px-3 py-1.5 text-xs font-bold text-stone-900 focus:border-amber-500 focus:outline-none"
+                >
+                  {mesesVentasUnicos.map((m) => (
+                    <option key={m} value={m}>
+                      Mes {m}
+                    </option>
+                  ))}
+                  <option value="TODOS">Todo el historial</option>
+                </select>
+              </div>
+              <span className="text-[11px] text-stone-500">
+                Costo aplicado:{" "}
+                <strong className="text-stone-800">
+                  {formatUSD(costoBasePeriodo)}/caja
+                </strong>{" "}
+                ({filtroMesVenta === "TODOS" ? "promedio general" : `real de ${filtroMesVenta}`})
+              </span>
+            </div>
+
             {/* KPIs */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
                 <p className="text-xs font-medium text-amber-800">
-                  Inventario Disponible
+                  Inventario en Almacén
                 </p>
                 <p className="mt-1 text-2xl font-extrabold text-stone-900">
                   {inventarioCajas.toFixed(2)}{" "}
@@ -1825,11 +1888,19 @@ export default function HomePage() {
                     cajas
                   </span>
                 </p>
+                <p className="text-[10px] text-amber-700">
+                  Stock físico acumulado hoy
+                </p>
               </div>
               <div className="rounded-xl border border-stone-200 bg-white p-3.5">
-                <p className="text-xs text-stone-500">Cajas Vendidas</p>
+                <p className="text-xs text-stone-500">
+                  Vendidas ({filtroMesVenta === "TODOS" ? "Total" : filtroMesVenta})
+                </p>
                 <p className="mt-1 text-2xl font-extrabold text-stone-900">
                   {resumenVentas.cajas.toFixed(2)}
+                </p>
+                <p className="text-[10px] text-stone-500">
+                  Producidas: {cajasProducidasPeriodo.toFixed(2)} cajas
                 </p>
               </div>
               <div className="rounded-xl border border-stone-200 bg-white p-3.5">
@@ -1900,7 +1971,7 @@ export default function HomePage() {
                       : "text-rose-700"
                   }`}
                 >
-                  Base costo: {formatUSD(costoPromedioGlobalCaja)}/caja
+                  Base costo: {formatUSD(costoBasePeriodo)}/caja
                 </p>
               </div>
             </div>
@@ -2325,8 +2396,10 @@ export default function HomePage() {
               <>
                 <div className="space-y-3 sm:hidden">
                   {ventasFiltradas.map((v) => {
-                    const gananciaV =
-                      v.totalVenta - v.cajasVendidas * costoPromedioGlobalCaja;
+                    const costoMesV =
+                      resumenMensualMap.get(v.fecha.slice(0, 7))
+                        ?.costoTotalPorCaja ?? costoPromedioGlobalCaja;
+                    const gananciaV = v.totalVenta - v.cajasVendidas * costoMesV;
                     return (
                       <div
                         key={v.id}
@@ -2407,9 +2480,11 @@ export default function HomePage() {
                     </thead>
                     <tbody className="divide-y divide-stone-100">
                       {ventasFiltradas.map((v) => {
+                        const costoMesV =
+                          resumenMensualMap.get(v.fecha.slice(0, 7))
+                            ?.costoTotalPorCaja ?? costoPromedioGlobalCaja;
                         const gananciaV =
-                          v.totalVenta -
-                          v.cajasVendidas * costoPromedioGlobalCaja;
+                          v.totalVenta - v.cajasVendidas * costoMesV;
                         return (
                           <tr key={v.id} className="hover:bg-amber-50/30">
                             <td className="px-3 py-3">
