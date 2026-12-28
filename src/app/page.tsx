@@ -1845,7 +1845,9 @@ export default function HomePage() {
               </div>
               <div
                 className={`rounded-xl border p-3.5 ${
-                  resumenVentas.gananciaEstimada >= 0
+                  resumenVentas.cajas === 0
+                    ? "border-stone-200 bg-white"
+                    : resumenVentas.gananciaEstimada >= 0
                     ? "border-emerald-200 bg-emerald-50/70"
                     : "border-rose-300 bg-rose-50/80"
                 }`}
@@ -1853,7 +1855,9 @@ export default function HomePage() {
                 <div className="flex items-center justify-between gap-1">
                   <p
                     className={`text-xs font-medium ${
-                      resumenVentas.gananciaEstimada >= 0
+                      resumenVentas.cajas === 0
+                        ? "text-stone-500"
+                        : resumenVentas.gananciaEstimada >= 0
                         ? "text-emerald-800"
                         : "text-rose-800"
                     }`}
@@ -1862,19 +1866,25 @@ export default function HomePage() {
                   </p>
                   <span
                     className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                      resumenVentas.gananciaEstimada >= 0
+                      resumenVentas.cajas === 0
+                        ? "bg-stone-100 text-stone-600"
+                        : resumenVentas.gananciaEstimada >= 0
                         ? "bg-emerald-200/80 text-emerald-900"
                         : "bg-rose-200/80 text-rose-900"
                     }`}
                   >
-                    {resumenVentas.gananciaEstimada >= 0
+                    {resumenVentas.cajas === 0
+                      ? "Sin ventas"
+                      : resumenVentas.gananciaEstimada >= 0
                       ? "En verde"
                       : "En rojo"}
                   </span>
                 </div>
                 <p
                   className={`mt-1 text-2xl font-extrabold ${
-                    resumenVentas.gananciaEstimada >= 0
+                    resumenVentas.cajas === 0
+                      ? "text-stone-900"
+                      : resumenVentas.gananciaEstimada >= 0
                       ? "text-emerald-950"
                       : "text-rose-950"
                   }`}
@@ -1883,7 +1893,9 @@ export default function HomePage() {
                 </p>
                 <p
                   className={`text-[10px] ${
-                    resumenVentas.gananciaEstimada >= 0
+                    resumenVentas.cajas === 0
+                      ? "text-stone-500"
+                      : resumenVentas.gananciaEstimada >= 0
                       ? "text-emerald-700"
                       : "text-rose-700"
                   }`}
