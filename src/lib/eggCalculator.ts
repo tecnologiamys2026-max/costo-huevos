@@ -276,3 +276,172 @@ export function consolidarGranjaPorFecha(
 
   return resultado.sort((a, b) => b.fecha.localeCompare(a.fecha));
 }
+
+export type PeriodoResumen = "semana" | "mes" | "lote";
+
+export interface ResumenPeriodoItem {
+  clave: string;
+  etiqueta: string;
+  fechaInicio: string;
+  fechaFin: string;
+  diasRegistrados: number;
+  avesPromedio: number;
+  totalProduccion: number;
+  totalCajas: number;
+  totalConsumoKg: number;
+  totalMortalidad: number;
+  porcentajePostura: number;
+  gramosPorAve: number;
+  kilosPorCaja: number;
+  costoAlimentoPorCaja: number;
+  costoPersonalPorCaja: number;
+  costoEmpaquePorCaja: number;
+  costoAmortizacionPorCaja: number;
+  costoTotalPorCaja: number;
+  costoTotalAcumulado: number;
+}
+
+function getIsoWeekKey(fechaStr: string): string {
+  const parts = fechaStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return fechaStr;
+  const date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(
+    ((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7
+  );
+  return `${date.getUTCFullYear()}-S${String(weekNo).padStart(2, "0")}`;
+}
+
+export function agruparPorPeriodo(
+  registros: RegistroDiarioInput[],
+  params: ParametrosGranja,
+  periodo: PeriodoResumen,
+  filtroGalpon = "TODOS"
+): ResumenPeriodoItem[] {
+  const filtrados =
+    filtroGalpon === "TODOS"
+      ? registros
+      : registros.filter((r) => r.galpon === filtroGalpon);
+
+  if (filtrados.length === 0) return [];
+
+  const diarios = consolidarGranjaPorFecha(filtrados, params);
+  const grupos = new Map<string, ConsolidadoDiaGranja[]>();
+
+  for (const d of diarios) {
+    let key = "LOTE";
+    if (periodo === "semana") key = getIsoWeekKey(d.fecha);
+    else if (periodo === "mes") key = d.fecha.slice(0, 7);
+    const list = grupos.get(key) ?? [];
+    list.push(d);
+    grupos.set(key, list);
+  }
+
+  const huevosPorCaja = Math.max(1, params.huevosPorCaja || 360);
+  const pagoDiarioPersonal =
+    params.diasPeriodoPersonal > 0
+      ? Math.max(0, params.pagoPersonalPeriodo || 0) /
+        params.diasPeriodoPersonal
+      : 0;
+  const costoEmpaquePorCaja =
+    (params.unidadesPorBulto > 0
+      ? (Math.max(0, params.precioBultoSeparadores || 0) /
+          params.unidadesPorBulto) *
+        Math.max(0, params.separadoresPorCaja || 0)
+      : 0) + Math.max(0, params.costoCajaCartonExtra || 0);
+
+  const items: ResumenPeriodoItem[] = [];
+
+  for (const [clave, dias] of grupos.entries()) {
+    const ordenados = [...dias].sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const diasRegistrados = ordenados.length;
+    const sumaAvesDiarias = ordenados.reduce((acc, d) => acc + d.totalAves, 0);
+    const avesPromedio =
+      diasRegistrados > 0 ? sumaAvesDiarias / diasRegistrados : 0;
+    const totalProduccion = ordenados.reduce(
+      (acc, d) => acc + d.totalProduccion,
+      0
+    );
+    const totalConsumoKg = ordenados.reduce(
+      (acc, d) => acc + d.totalConsumoKg,
+      0
+    );
+    const totalMortalidad = ordenados.reduce(
+      (acc, d) => acc + d.totalMortalidad,
+      0
+    );
+    const totalCajas = totalProduccion / huevosPorCaja;
+
+    const porcentajePostura =
+      sumaAvesDiarias > 0 ? (totalProduccion * 100) / sumaAvesDiarias : 0;
+    const gramosPorAve =
+      sumaAvesDiarias > 0 ? (totalConsumoKg * 1000) / sumaAvesDiarias : 0;
+    const kilosPorCaja =
+      totalProduccion > 0 ? (totalConsumoKg / totalProduccion) * huevosPorCaja : 0;
+
+    const costoAlimentoTotal =
+      totalConsumoKg * Math.max(0, params.precioAlimentoKg || 0);
+    const costoPersonalTotal = diasRegistrados * pagoDiarioPersonal;
+    const costoEmpaqueTotal = totalCajas * costoEmpaquePorCaja;
+    const costoAmortizacionTotal = ordenados.reduce(
+      (acc, d) => acc + d.resultado.costoGallinaDiarioUsado,
+      0
+    );
+
+    const costoTotalAcumulado =
+      costoAlimentoTotal +
+      costoPersonalTotal +
+      costoEmpaqueTotal +
+      costoAmortizacionTotal;
+
+    const costoAlimentoPorCaja =
+      totalCajas > 0 ? costoAlimentoTotal / totalCajas : 0;
+    const costoPersonalPorCaja =
+      totalCajas > 0 ? costoPersonalTotal / totalCajas : 0;
+    const costoAmortizacionPorCaja =
+      totalCajas > 0 ? costoAmortizacionTotal / totalCajas : 0;
+    const costoTotalPorCaja =
+      totalCajas > 0 ? costoTotalAcumulado / totalCajas : 0;
+
+    const fechaInicio = ordenados[0].fecha;
+    const fechaFin = ordenados[ordenados.length - 1].fecha;
+
+    let etiqueta = clave;
+    if (periodo === "lote") {
+      etiqueta =
+        filtroGalpon === "TODOS"
+          ? "Lote Completo (Toda la Granja)"
+          : `Lote Completo (${filtroGalpon})`;
+    } else if (periodo === "semana") {
+      etiqueta = `Semana ${clave.split("-")[1]} (${fechaInicio} al ${fechaFin})`;
+    } else if (periodo === "mes") {
+      etiqueta = `Mes ${clave}`;
+    }
+
+    items.push({
+      clave,
+      etiqueta,
+      fechaInicio,
+      fechaFin,
+      diasRegistrados,
+      avesPromedio,
+      totalProduccion,
+      totalCajas,
+      totalConsumoKg,
+      totalMortalidad,
+      porcentajePostura,
+      gramosPorAve,
+      kilosPorCaja,
+      costoAlimentoPorCaja,
+      costoPersonalPorCaja,
+      costoEmpaquePorCaja: totalCajas > 0 ? costoEmpaquePorCaja : 0,
+      costoAmortizacionPorCaja,
+      costoTotalPorCaja,
+      costoTotalAcumulado,
+    });
+  }
+
+  return items.sort((a, b) => b.fechaFin.localeCompare(a.fechaFin));
+}

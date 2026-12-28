@@ -1,0 +1,51 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model FarmConfig {
+  id                       Int      @id @default(1)
+  huevosPorCaja            Int      @default(360)
+  precioAlimentoKg         Float    @default(0.6)
+  pagoPersonalPeriodo      Float    @default(500)
+  diasPeriodoPersonal      Int      @default(7)
+  separadoresPorCaja       Int      @default(14)
+  precioBultoSeparadores   Float    @default(7.5)
+  unidadesPorBulto         Int      @default(144)
+  costoCajaCartonExtra     Float    @default(0)
+  modoAmortizacion         String   @default("manual_diario")
+  costoGallinaManualDiario Float    @default(145)
+  valorGallinaLista        Float    @default(7)
+  valorDescarte            Float    @default(3)
+  diasCicloPostura         Int      @default(365)
+  updatedAt                DateTime @updatedAt
+}
+
+model Galpon {
+  id        String   @id @default(cuid())
+  nombre    String   @unique
+  activo    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model DailyRecord {
+  id                         String   @id @default(cuid())
+  fecha                      String
+  galpon                     String
+  edadSemanas                Int      @default(0)
+  aves                       Int
+  produccionHuevos           Int
+  consumoKg                  Float
+  mortalidad                 Int      @default(0)
+  costoGallinaDiarioOverride Float?
+  notas                      String   @default("")
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  @@index([fecha])
+  @@index([galpon])
+}

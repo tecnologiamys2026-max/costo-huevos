@@ -14,19 +14,16 @@ import {
   TrendingUp,
 } from "lucide-react";
 import {
+  agruparPorPeriodo,
   calcularCostoCaja,
   consolidarGranjaPorFecha,
   exportarRegistrosCSV,
   PARAMETROS_DEFAULT,
   ParametrosGranja,
-  REGISTRO_EJEMPLO_EXCEL,
   RegistroDiarioCompleto,
   RegistroDiarioInput,
 } from "@/lib/eggCalculator";
 
-const STORAGE_PARAMS_KEY = "costo_huevos_parametros_v1";
-const STORAGE_RECORDS_KEY = "costo_huevos_registros_v1";
-const STORAGE_GALPONES_KEY = "costo_huevos_galpones_v1";
 const GALPONES_DEFAULT = ["Galpón 1", "Galpón 2", "Galpón 3"];
 
 type TabType = "calculadora" | "historial" | "parametros";
@@ -43,14 +40,14 @@ export default function HomePage() {
   const [hydrated, setHydrated] = useState(false);
 
   const [params, setParams] = useState<ParametrosGranja>(PARAMETROS_DEFAULT);
-  const [registros, setRegistros] = useState<RegistroDiarioInput[]>([
-    REGISTRO_EJEMPLO_EXCEL,
-  ]);
+  const [registros, setRegistros] = useState<RegistroDiarioInput[]>([]);
   const [galpones, setGalpones] = useState<string[]>(GALPONES_DEFAULT);
   const [nuevoGalponNombre, setNuevoGalponNombre] = useState<string>("");
-  const [vistaHistorial, setVistaHistorial] = useState<"granja" | "galpon">(
-    "granja"
-  );
+  const [vistaHistorial, setVistaHistorial] = useState<
+    "granja" | "semana" | "mes" | "lote" | "galpon"
+  >("granja");
+  const [guardando, setGuardando] = useState(false);
+  const [errorDb, setErrorDb] = useState<string | null>(null);
 
   // Form state
   const [editId, setEditId] = useState<string | null>(null);
@@ -69,48 +66,66 @@ export default function HomePage() {
   const [filtroGalpon, setFiltroGalpon] = useState<string>("TODOS");
   const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
 
-  // Load from localStorage
+  // Load initial data from PostgreSQL API
   useEffect(() => {
-    try {
-      const savedParams = localStorage.getItem(STORAGE_PARAMS_KEY);
-      if (savedParams) {
-        setParams({ ...PARAMETROS_DEFAULT, ...JSON.parse(savedParams) });
-      }
-      const savedRecords = localStorage.getItem(STORAGE_RECORDS_KEY);
-      if (savedRecords) {
-        const parsed = JSON.parse(savedRecords);
-        if (Array.isArray(parsed)) {
-          setRegistros(parsed);
+    let cancelled = false;
+    async function cargarTodo() {
+      try {
+        const [resCfg, resGalp, resRec] = await Promise.all([
+          fetch("/api/config"),
+          fetch("/api/galpones"),
+          fetch("/api/records"),
+        ]);
+
+        if (!resCfg.ok || !resGalp.ok || !resRec.ok) {
+          throw new Error("No se pudo conectar con la base de datos.");
         }
-      }
-      const savedGalpones = localStorage.getItem(STORAGE_GALPONES_KEY);
-      if (savedGalpones) {
-        const parsedG = JSON.parse(savedGalpones);
-        if (Array.isArray(parsedG) && parsedG.length > 0) {
-          setGalpones(parsedG);
+
+        const [cfgData, galpData, recData] = await Promise.all([
+          resCfg.json(),
+          resGalp.json(),
+          resRec.json(),
+        ]);
+
+        if (cancelled) return;
+        setParams({ ...PARAMETROS_DEFAULT, ...cfgData });
+        if (Array.isArray(galpData) && galpData.length > 0) {
+          setGalpones(galpData);
         }
+        if (Array.isArray(recData)) {
+          setRegistros(recData);
+        }
+        setErrorDb(null);
+      } catch (err) {
+        if (!cancelled) {
+          setErrorDb(
+            err instanceof Error
+              ? err.message
+              : "Error conectando con PostgreSQL"
+          );
+        }
+      } finally {
+        if (!cancelled) setHydrated(true);
       }
-    } catch {
-      // Ignore corrupt localStorage
     }
-    setHydrated(true);
+    cargarTodo();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Persist params & records
+  // Debounced save of params to PostgreSQL
   useEffect(() => {
-    if (!hydrated) return;
-    localStorage.setItem(STORAGE_PARAMS_KEY, JSON.stringify(params));
-  }, [params, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    localStorage.setItem(STORAGE_RECORDS_KEY, JSON.stringify(registros));
-  }, [registros, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    localStorage.setItem(STORAGE_GALPONES_KEY, JSON.stringify(galpones));
-  }, [galpones, hydrated]);
+    if (!hydrated || errorDb) return;
+    const timer = setTimeout(() => {
+      fetch("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [params, hydrated, errorDb]);
 
   // Live preview calculation
   const preview = useMemo(() => {
@@ -152,6 +167,47 @@ export default function HomePage() {
     [registros, params]
   );
 
+  const estadoGalpones = useMemo(() => {
+    const huevosPorCaja = Math.max(1, params.huevosPorCaja || 360);
+    const metaSemanas = Math.max(52, Math.round((params.diasCicloPostura || 728) / 7));
+
+    return galponesUnicos.map((nombre) => {
+      const delGalpon = [...registros]
+        .filter((r) => r.galpon === nombre)
+        .sort((a, b) => b.fecha.localeCompare(a.fecha));
+      const ultimo = delGalpon[0];
+      const avesActuales = ultimo
+        ? Math.max(0, ultimo.aves - (ultimo.mortalidad || 0))
+        : 0;
+      const edadActual = ultimo ? ultimo.edadSemanas : 0;
+      const cajasAcumuladas =
+        delGalpon.reduce((acc, r) => acc + (r.produccionHuevos || 0), 0) /
+        huevosPorCaja;
+      const semanasRestantes = Math.max(0, metaSemanas - edadActual);
+
+      let fechaSalidaAprox = "";
+      if (ultimo && ultimo.fecha) {
+        const base = new Date(ultimo.fecha + "T12:00:00");
+        if (!Number.isNaN(base.getTime())) {
+          base.setDate(base.getDate() + semanasRestantes * 7);
+          fechaSalidaAprox = base.toISOString().slice(0, 10);
+        }
+      }
+
+      return {
+        nombre,
+        tieneDatos: Boolean(ultimo),
+        ultimaFecha: ultimo?.fecha || "",
+        avesActuales,
+        edadActual,
+        cajasAcumuladas,
+        semanasRestantes,
+        metaSemanas,
+        fechaSalidaAprox,
+      };
+    });
+  }, [galponesUnicos, registros, params]);
+
   function seleccionarGalpon(nombreGalpon: string) {
     setGalpon(nombreGalpon);
     if (editId) return;
@@ -173,15 +229,35 @@ export default function HomePage() {
     }
   }
 
-  function agregarGalpon() {
+  async function agregarGalpon() {
     const limpio = nuevoGalponNombre.trim();
     if (!limpio) return;
     if (!galpones.includes(limpio)) {
       setGalpones((prev) => [...prev, limpio]);
+      try {
+        await fetch("/api/galpones", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nombre: limpio }),
+        });
+      } catch {
+        // Ignore network error
+      }
     }
     seleccionarGalpon(limpio);
     setNuevoGalponNombre("");
   }
+
+  const resumenesPeriodo = useMemo(() => {
+    if (
+      vistaHistorial !== "semana" &&
+      vistaHistorial !== "mes" &&
+      vistaHistorial !== "lote"
+    ) {
+      return [];
+    }
+    return agruparPorPeriodo(registros, params, vistaHistorial, filtroGalpon);
+  }, [registros, params, vistaHistorial, filtroGalpon]);
 
   const registrosFiltrados = useMemo(() => {
     if (filtroGalpon === "TODOS") return registrosCompletos;
@@ -226,15 +302,15 @@ export default function HomePage() {
     setTimeout(() => setMensajeGuardado(null), 3000);
   }
 
-  function handleGuardarRegistro(e: React.FormEvent) {
+  async function handleGuardarRegistro(e: React.FormEvent) {
     e.preventDefault();
+    setGuardando(true);
     const overrideNum =
       costoGallinaOverride.trim() !== ""
         ? Number(costoGallinaOverride)
         : null;
 
-    const nuevo: RegistroDiarioInput = {
-      id: editId || `reg-${Date.now()}`,
+    const payload = {
       fecha,
       galpon: galpon.trim() || "Galpón 1",
       edadSemanas: Number(edadSemanas) || 0,
@@ -246,18 +322,41 @@ export default function HomePage() {
       notas: notas.trim(),
     };
 
-    if (editId) {
-      setRegistros((prev) => prev.map((r) => (r.id === editId ? nuevo : r)));
-      setEditId(null);
-      mostrarAviso("Registro actualizado correctamente");
-    } else {
-      setRegistros((prev) => [nuevo, ...prev]);
-      // Auto-subtract mortality for next day's entry convenience
-      const avesRestantes = Math.max(0, nuevo.aves - nuevo.mortalidad);
-      setAves(String(avesRestantes));
-      setMortalidad("0");
-      setNotas("");
-      mostrarAviso("Registro guardado en el historial");
+    try {
+      if (editId) {
+        const res = await fetch(`/api/records/${editId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("Error al actualizar en base de datos");
+        const updated: RegistroDiarioInput = await res.json();
+        setRegistros((prev) =>
+          prev.map((r) => (r.id === editId ? updated : r))
+        );
+        setEditId(null);
+        mostrarAviso("Registro actualizado en la base de datos");
+      } else {
+        const res = await fetch("/api/records", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("Error al guardar en base de datos");
+        const created: RegistroDiarioInput = await res.json();
+        setRegistros((prev) => [created, ...prev]);
+        const avesRestantes = Math.max(0, created.aves - created.mortalidad);
+        setAves(String(avesRestantes));
+        setMortalidad("0");
+        setNotas("");
+        mostrarAviso("Registro guardado en la nube");
+      }
+    } catch (err) {
+      mostrarAviso(
+        err instanceof Error ? err.message : "No se pudo guardar el registro"
+      );
+    } finally {
+      setGuardando(false);
     }
   }
 
@@ -280,9 +379,16 @@ export default function HomePage() {
     setTab("calculadora");
   }
 
-  function handleEliminar(id: string) {
-    setRegistros((prev) => prev.filter((r) => r.id !== id));
-    if (editId === id) setEditId(null);
+  async function handleEliminar(id: string) {
+    try {
+      const res = await fetch(`/api/records/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Error al eliminar");
+      setRegistros((prev) => prev.filter((r) => r.id !== id));
+      if (editId === id) setEditId(null);
+      mostrarAviso("Registro eliminado");
+    } catch {
+      mostrarAviso("No se pudo eliminar el registro");
+    }
   }
 
   function handleDescargarCSV() {
@@ -369,6 +475,12 @@ export default function HomePage() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-5xl px-4 pt-5">
+        {errorDb && (
+          <div className="mb-4 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+            Atención: {errorDb}. Verifica que la base de datos PostgreSQL (
+            <code>DATABASE_URL</code>) esté configurada en Vercel.
+          </div>
+        )}
         {mensajeGuardado && (
           <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
             {mensajeGuardado}
@@ -578,11 +690,16 @@ export default function HomePage() {
 
               <button
                 type="submit"
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-amber-700 active:scale-[0.99]"
+                disabled={guardando}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-amber-700 active:scale-[0.99] disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
                 <span>
-                  {editId ? "Actualizar registro" : "Guardar registro del día"}
+                  {guardando
+                    ? "Guardando..."
+                    : editId
+                    ? "Actualizar registro"
+                    : "Guardar registro del día"}
                 </span>
               </button>
             </form>
@@ -760,6 +877,57 @@ export default function HomePage() {
         {/* TAB 2: HISTORIAL */}
         {tab === "historial" && (
           <div className="space-y-4">
+            {/* Estado de cada galpón (edad y fecha de salida) */}
+            <div className="grid gap-3 sm:grid-cols-3">
+              {estadoGalpones.map((g) => (
+                <div
+                  key={g.nombre}
+                  className="rounded-2xl border border-stone-200 bg-white p-3.5 shadow-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-stone-900">
+                      {g.nombre}
+                    </span>
+                    {g.tieneDatos ? (
+                      <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                        Sem {g.edadActual}
+                      </span>
+                    ) : (
+                      <span className="rounded-lg bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
+                        Sin datos
+                      </span>
+                    )}
+                  </div>
+                  {g.tieneDatos ? (
+                    <div className="mt-2 space-y-1 text-xs text-stone-600">
+                      <div className="flex justify-between">
+                        <span>Aves actuales:</span>
+                        <strong className="text-stone-900">
+                          {g.avesActuales.toLocaleString("en-US")}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Cajas acumuladas:</span>
+                        <strong className="text-stone-900">
+                          {g.cajasAcumuladas.toFixed(1)}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between border-t border-stone-100 pt-1">
+                        <span>Para descarte ({g.metaSemanas}s):</span>
+                        <strong className="text-amber-700">
+                          {g.semanasRestantes} sem ({g.fechaSalidaAprox})
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-stone-400">
+                      Registra un día en Cálculo para ver su seguimiento.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
             {/* Summary */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-xl border border-stone-200 bg-white p-3.5">
@@ -791,32 +959,65 @@ export default function HomePage() {
             {/* View toggle + Filter + Export */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-3.5">
               <div className="flex flex-wrap items-center gap-2">
-                <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1">
+                <div className="flex flex-wrap gap-1 rounded-xl bg-stone-100 p-1">
                   <button
                     type="button"
                     onClick={() => setVistaHistorial("granja")}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       vistaHistorial === "granja"
                         ? "bg-white text-amber-700 shadow-xs"
                         : "text-stone-600 hover:text-stone-900"
                     }`}
                   >
-                    Granja Completa (por día)
+                    Por Día (Granja)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVistaHistorial("semana")}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      vistaHistorial === "semana"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900"
+                    }`}
+                  >
+                    Por Semana
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVistaHistorial("mes")}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      vistaHistorial === "mes"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900"
+                    }`}
+                  >
+                    Por Mes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVistaHistorial("lote")}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      vistaHistorial === "lote"
+                        ? "bg-white text-amber-700 shadow-xs"
+                        : "text-stone-600 hover:text-stone-900"
+                    }`}
+                  >
+                    Lote Completo
                   </button>
                   <button
                     type="button"
                     onClick={() => setVistaHistorial("galpon")}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       vistaHistorial === "galpon"
                         ? "bg-white text-amber-700 shadow-xs"
                         : "text-stone-600 hover:text-stone-900"
                     }`}
                   >
-                    Detalle por Galpón
+                    Detalle Galpón
                   </button>
                 </div>
 
-                {vistaHistorial === "galpon" && (
+                {vistaHistorial !== "granja" && (
                   <select
                     value={filtroGalpon}
                     onChange={(e) => setFiltroGalpon(e.target.value)}
@@ -844,7 +1045,104 @@ export default function HomePage() {
             </div>
 
             {/* Records list */}
-            {vistaHistorial === "granja" ? (
+            {vistaHistorial === "semana" ||
+            vistaHistorial === "mes" ||
+            vistaHistorial === "lote" ? (
+              resumenesPeriodo.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
+                  No hay registros guardados para agrupar todavía.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-amber-200 bg-white shadow-sm">
+                  <div className="border-b border-amber-100 bg-amber-50/70 px-4 py-2.5 text-xs font-semibold text-amber-900">
+                    Resumen acumulado{" "}
+                    {vistaHistorial === "semana"
+                      ? "semanal"
+                      : vistaHistorial === "mes"
+                      ? "mensual"
+                      : "de todo el lote (hasta 2 años)"}{" "}
+                    {filtroGalpon === "TODOS"
+                      ? "· Toda la Granja"
+                      : `· ${filtroGalpon}`}
+                  </div>
+                  <table className="w-full min-w-[820px] text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold uppercase text-stone-600">
+                      <tr>
+                        <th className="px-3 py-3">Período / Días</th>
+                        <th className="px-3 py-3">Aves Prom. / Mort.</th>
+                        <th className="px-3 py-3">Producción Acum.</th>
+                        <th className="px-3 py-3">Alimento</th>
+                        <th className="px-3 py-3">Personal</th>
+                        <th className="px-3 py-3">Empaque</th>
+                        <th className="px-3 py-3">Gallina</th>
+                        <th className="px-3 py-3 text-amber-800">
+                          Prom. Costo / Caja
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {resumenesPeriodo.map((p) => (
+                        <tr key={p.clave} className="hover:bg-amber-50/30">
+                          <td className="px-3 py-3">
+                            <div className="font-bold text-stone-900">
+                              {p.etiqueta}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {p.diasRegistrados} día(s) • {p.fechaInicio} al{" "}
+                              {p.fechaFin}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">
+                              {Math.round(p.avesPromedio)} aves
+                            </div>
+                            {p.totalMortalidad > 0 && (
+                              <div className="text-[11px] text-rose-600">
+                                -{p.totalMortalidad} mort. acum.
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-semibold">
+                              {p.totalCajas.toFixed(2)} cajas
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {p.totalProduccion.toLocaleString("en-US")} h (
+                              {p.porcentajePostura.toFixed(1)}%)
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium">
+                              {formatUSD(p.costoAlimentoPorCaja)}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {p.kilosPorCaja.toFixed(1)} kg/c
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(p.costoPersonalPorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(p.costoEmpaquePorCaja)}
+                          </td>
+                          <td className="px-3 py-3 font-medium">
+                            {formatUSD(p.costoAmortizacionPorCaja)}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="inline-block rounded-lg bg-amber-100 px-2 py-1 text-sm font-extrabold text-amber-900">
+                              {formatUSD(p.costoTotalPorCaja)}
+                            </span>
+                            <div className="mt-0.5 text-[10px] text-stone-500">
+                              Gasto total: {formatUSD(p.costoTotalAcumulado)}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : vistaHistorial === "granja" ? (
               consolidadoGranja.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
                   No hay registros guardados todavía. Agrega tus galpones en la
@@ -1036,8 +1334,8 @@ export default function HomePage() {
                   Precios y Parámetros de la Granja (USD)
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Se guardan automáticamente en tu dispositivo. Al cambiarlos se
-                  actualiza el cálculo.
+                  Se guardan automáticamente en la base de datos en la nube. Al
+                  cambiarlos se actualiza el cálculo.
                 </p>
               </div>
               <button
