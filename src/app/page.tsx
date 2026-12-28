@@ -12,10 +12,12 @@ import {
   ShoppingBag,
   Trash2,
   TrendingUp,
+  Users,
 } from "lucide-react";
 import {
   agruparPorPeriodo,
   calcularCostoCaja,
+  ClientInput,
   consolidarGranjaPorFecha,
   exportarRegistrosCSV,
   exportarVentasCSV,
@@ -95,29 +97,51 @@ export default function HomePage() {
   const [ventaNotas, setVentaNotas] = useState<string>("");
   const [filtroMesVenta, setFiltroMesVenta] = useState<string>("TODOS");
   const [guardandoVenta, setGuardandoVenta] = useState(false);
+  const [vistaVentas, setVistaVentas] = useState<"ventas" | "clientes">(
+    "ventas"
+  );
+  const [modoClienteVenta, setModoClienteVenta] = useState<
+    "registrado" | "nuevo"
+  >("nuevo");
+  const [clientes, setClientes] = useState<ClientInput[]>([]);
+  const [editClienteId, setEditClienteId] = useState<string | null>(null);
+  const [clienteNombre, setClienteNombre] = useState<string>("");
+  const [clienteTelefono, setClienteTelefono] = useState<string>("");
+  const [clienteNotas, setClienteNotas] = useState<string>("");
+  const [guardandoCliente, setGuardandoCliente] = useState(false);
 
   // Load initial data from PostgreSQL API
   useEffect(() => {
     let cancelled = false;
     async function cargarTodo() {
       try {
-        const [resCfg, resGalp, resRec, resSales] = await Promise.all([
-          fetch("/api/config"),
-          fetch("/api/galpones"),
-          fetch("/api/records"),
-          fetch("/api/sales"),
-        ]);
+        const [resCfg, resGalp, resRec, resSales, resClients] =
+          await Promise.all([
+            fetch("/api/config"),
+            fetch("/api/galpones"),
+            fetch("/api/records"),
+            fetch("/api/sales"),
+            fetch("/api/clients"),
+          ]);
 
-        if (!resCfg.ok || !resGalp.ok || !resRec.ok || !resSales.ok) {
+        if (
+          !resCfg.ok ||
+          !resGalp.ok ||
+          !resRec.ok ||
+          !resSales.ok ||
+          !resClients.ok
+        ) {
           throw new Error("No se pudo conectar con la base de datos.");
         }
 
-        const [cfgData, galpData, recData, salesData] = await Promise.all([
-          resCfg.json(),
-          resGalp.json(),
-          resRec.json(),
-          resSales.json(),
-        ]);
+        const [cfgData, galpData, recData, salesData, clientsData] =
+          await Promise.all([
+            resCfg.json(),
+            resGalp.json(),
+            resRec.json(),
+            resSales.json(),
+            resClients.json(),
+          ]);
 
         if (cancelled) return;
         setParams({ ...PARAMETROS_DEFAULT, ...cfgData });
@@ -129,6 +153,13 @@ export default function HomePage() {
         }
         if (Array.isArray(salesData)) {
           setVentas(salesData);
+        }
+        if (Array.isArray(clientsData)) {
+          setClientes(clientsData);
+          if (clientsData.length > 0) {
+            setModoClienteVenta("registrado");
+            setVentaCliente(clientsData[0].nombre);
+          }
         }
         setErrorDb(null);
       } catch (err) {
@@ -551,6 +582,21 @@ export default function HomePage() {
         if (!res.ok) throw new Error("Error al guardar venta");
         const created: SaleRecordInput = await res.json();
         setVentas((prev) => [created, ...prev]);
+        // Refresh client list if a new client was just used
+        if (
+          !clientes.some(
+            (c) => c.nombre.toLowerCase() === created.cliente.toLowerCase()
+          )
+        ) {
+          fetch("/api/clients")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((list) => {
+              if (Array.isArray(list)) setClientes(list);
+            })
+            .catch(() => {});
+        }
+        setModoClienteVenta("registrado");
+        setVentaCliente(created.cliente);
         setVentaCajas("");
         setVentaNotas("");
         mostrarAviso("Venta registrada e inventario actualizado");
@@ -561,6 +607,85 @@ export default function HomePage() {
       );
     } finally {
       setGuardandoVenta(false);
+    }
+  }
+
+  async function handleGuardarCliente(e: React.FormEvent) {
+    e.preventDefault();
+    setGuardandoCliente(true);
+    const payload = {
+      nombre: clienteNombre.trim(),
+      telefono: clienteTelefono.trim(),
+      notas: clienteNotas.trim(),
+    };
+    try {
+      if (editClienteId) {
+        const res = await fetch(`/api/clients/${editClienteId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("No se pudo actualizar el cliente");
+        const updated: ClientInput = await res.json();
+        setClientes((prev) =>
+          prev
+            .map((c) => (c.id === editClienteId ? updated : c))
+            .sort((a, b) => a.nombre.localeCompare(b.nombre))
+        );
+        setEditClienteId(null);
+        mostrarAviso("Cliente actualizado");
+      } else {
+        const res = await fetch("/api/clients", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("No se pudo guardar el cliente");
+        const created: ClientInput = await res.json();
+        setClientes((prev) => {
+          const filtered = prev.filter((c) => c.id !== created.id);
+          return [...filtered, created].sort((a, b) =>
+            a.nombre.localeCompare(b.nombre)
+          );
+        });
+        setVentaCliente(created.nombre);
+        setModoClienteVenta("registrado");
+        mostrarAviso("Cliente guardado en tu cartera");
+      }
+      setClienteNombre("");
+      setClienteTelefono("");
+      setClienteNotas("");
+    } catch (err) {
+      mostrarAviso(
+        err instanceof Error ? err.message : "Error guardando cliente"
+      );
+    } finally {
+      setGuardandoCliente(false);
+    }
+  }
+
+  function handleEditarCliente(c: ClientInput) {
+    setEditClienteId(c.id);
+    setClienteNombre(c.nombre);
+    setClienteTelefono(c.telefono || "");
+    setClienteNotas(c.notas || "");
+  }
+
+  async function handleEliminarCliente(id: string) {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("¿Seguro que deseas borrar este cliente de la lista?")
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/clients/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Error al borrar cliente");
+      setClientes((prev) => prev.filter((c) => c.id !== id));
+      if (editClienteId === id) setEditClienteId(null);
+      mostrarAviso("Cliente eliminado");
+    } catch {
+      mostrarAviso("No se pudo eliminar el cliente");
     }
   }
 
@@ -1731,6 +1856,198 @@ export default function HomePage() {
               </div>
             </div>
 
+            {/* Sub-tabs Ventas vs Cartera de Clientes */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex gap-1 rounded-xl bg-stone-200/70 p-1">
+                <button
+                  type="button"
+                  onClick={() => setVistaVentas("ventas")}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    vistaVentas === "ventas"
+                      ? "bg-white text-amber-700 shadow-xs"
+                      : "text-stone-600 hover:text-stone-900"
+                  }`}
+                >
+                  <ShoppingBag className="h-3.5 w-3.5" />
+                  <span>Registrar y Ventas ({ventas.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVistaVentas("clientes")}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    vistaVentas === "clientes"
+                      ? "bg-white text-amber-700 shadow-xs"
+                      : "text-stone-600 hover:text-stone-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Cartera de Clientes ({clientes.length})</span>
+                </button>
+              </div>
+            </div>
+
+            {vistaVentas === "clientes" ? (
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleGuardarCliente}
+                  className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5"
+                >
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold text-stone-900">
+                      {editClienteId ? "Editar cliente" : "Agregar nuevo cliente"}
+                    </h2>
+                    {editClienteId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditClienteId(null);
+                          setClienteNombre("");
+                          setClienteTelefono("");
+                          setClienteNotas("");
+                        }}
+                        className="text-xs font-medium text-stone-500 underline"
+                      >
+                        Cancelar edición
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-stone-600">
+                        Nombre / Bodega *
+                      </label>
+                      <input
+                        type="text"
+                        value={clienteNombre}
+                        onChange={(e) => setClienteNombre(e.target.value)}
+                        placeholder="Ej: Bodega La Esquina"
+                        required
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-stone-600">
+                        Teléfono (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={clienteTelefono}
+                        onChange={(e) => setClienteTelefono(e.target.value)}
+                        placeholder="Ej: 0414-0000000"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-stone-600">
+                        Dirección / Notas (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={clienteNotas}
+                        onChange={(e) => setClienteNotas(e.target.value)}
+                        placeholder="Ej: Sector Centro"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={guardandoCliente}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>
+                      {guardandoCliente
+                        ? "Guardando..."
+                        : editClienteId
+                        ? "Actualizar cliente"
+                        : "Guardar cliente"}
+                    </span>
+                  </button>
+                </form>
+
+                {clientes.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-sm text-stone-500">
+                    No hay clientes registrados todavía. Agrega uno arriba o
+                    registra una venta.
+                  </div>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {clientes.map((c) => {
+                      const ventasDeEste = ventas.filter(
+                        (v) =>
+                          v.cliente.toLowerCase() === c.nombre.toLowerCase()
+                      );
+                      const cajasC = ventasDeEste.reduce(
+                        (acc, v) => acc + v.cajasVendidas,
+                        0
+                      );
+                      const totalC = ventasDeEste.reduce(
+                        (acc, v) => acc + v.totalVenta,
+                        0
+                      );
+                      const pendienteC = ventasDeEste
+                        .filter((v) => v.estadoPago === "pendiente")
+                        .reduce((acc, v) => acc + v.totalVenta, 0);
+
+                      return (
+                        <div
+                          key={c.id}
+                          className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-sm font-bold text-stone-900">
+                                {c.nombre}
+                              </h3>
+                              {(c.telefono || c.notas) && (
+                                <p className="text-xs text-stone-500">
+                                  {c.telefono ? `Tel: ${c.telefono}` : ""}
+                                  {c.telefono && c.notas ? " • " : ""}
+                                  {c.notas || ""}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEditarCliente(c)}
+                                className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                                title="Editar cliente"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminarCliente(c.id)}
+                                className="rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-600"
+                                title="Borrar cliente"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="mt-2.5 flex flex-wrap gap-3 border-t border-stone-100 pt-2 text-xs text-stone-600">
+                            <span>
+                              Comprado:{" "}
+                              <strong className="text-stone-900">
+                                {cajasC.toFixed(1)} cajas ({formatUSD(totalC)})
+                              </strong>
+                            </span>
+                            {pendienteC > 0 && (
+                              <span className="font-semibold text-rose-600">
+                                Debe: {formatUSD(pendienteC)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             {/* Form Registrar Venta */}
             <form
               onSubmit={handleGuardarVenta}
@@ -1765,23 +2082,67 @@ export default function HomePage() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-stone-600">
-                    Cliente
-                  </label>
-                  <input
-                    type="text"
-                    list="clientes-sugeridos"
-                    value={ventaCliente}
-                    onChange={(e) => setVentaCliente(e.target.value)}
-                    placeholder="Nombre del cliente o bodega"
-                    required
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-                  />
-                  <datalist id="clientes-sugeridos">
-                    {clientesFrecuentes.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-stone-600">
+                      Cliente
+                    </label>
+                    <div className="inline-flex gap-1 rounded-lg bg-stone-100 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoClienteVenta("registrado");
+                          if (clientes.length > 0 && !ventaCliente) {
+                            setVentaCliente(clientes[0].nombre);
+                          }
+                        }}
+                        className={`rounded-md px-2 py-0.5 font-semibold ${
+                          modoClienteVenta === "registrado"
+                            ? "bg-white text-amber-700 shadow-xs"
+                            : "text-stone-600"
+                        }`}
+                      >
+                        Cliente registrado ({clientes.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoClienteVenta("nuevo");
+                          setVentaCliente("");
+                        }}
+                        className={`rounded-md px-2 py-0.5 font-semibold ${
+                          modoClienteVenta === "nuevo"
+                            ? "bg-white text-amber-700 shadow-xs"
+                            : "text-stone-600"
+                        }`}
+                      >
+                        + Nuevo cliente
+                      </button>
+                    </div>
+                  </div>
+                  {modoClienteVenta === "registrado" && clientes.length > 0 ? (
+                    <select
+                      value={ventaCliente}
+                      onChange={(e) => setVentaCliente(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-medium"
+                    >
+                      <option value="">Selecciona un cliente...</option>
+                      {clientes.map((c) => (
+                        <option key={c.id} value={c.nombre}>
+                          {c.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={ventaCliente}
+                      onChange={(e) => setVentaCliente(e.target.value)}
+                      placeholder="Escribe el nombre del cliente nuevo (se guarda automático)"
+                      required
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -2068,6 +2429,8 @@ export default function HomePage() {
                     </tbody>
                   </table>
                 </div>
+              </>
+            )}
               </>
             )}
           </div>

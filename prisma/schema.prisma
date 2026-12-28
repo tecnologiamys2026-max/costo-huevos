@@ -68,3 +68,12 @@ model SaleRecord {
   @@index([fecha])
   @@index([cliente])
 }
+
+model Client {
+  id        String   @id @default(cuid())
+  nombre    String   @unique
+  telefono  String   @default("")
+  notas     String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

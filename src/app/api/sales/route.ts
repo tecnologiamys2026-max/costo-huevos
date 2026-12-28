@@ -22,11 +22,18 @@ export async function POST(request: Request) {
     const cajasVendidas = Math.max(0, Number(body.cajasVendidas) || 0);
     const precioPorCaja = Math.max(0, Number(body.precioPorCaja) || 0);
     const totalVenta = cajasVendidas * precioPorCaja;
+    const clienteNombre = String(body.cliente || "Cliente general").trim();
+
+    await prisma.client.upsert({
+      where: { nombre: clienteNombre },
+      update: {},
+      create: { nombre: clienteNombre },
+    });
 
     const sale = await prisma.saleRecord.create({
       data: {
         fecha: String(body.fecha),
-        cliente: String(body.cliente || "Cliente general").trim(),
+        cliente: clienteNombre,
         cajasVendidas,
         precioPorCaja,
         totalVenta,

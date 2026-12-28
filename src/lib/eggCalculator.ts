@@ -546,6 +546,13 @@ export interface SaleRecordInput {
   notas?: string;
 }
 
+export interface ClientInput {
+  id: string;
+  nombre: string;
+  telefono: string;
+  notas: string;
+}
+
 export function exportarVentasCSV(
   ventas: SaleRecordInput[],
   costoPromedioCaja: number
