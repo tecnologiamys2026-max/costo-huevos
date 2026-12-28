@@ -58,6 +58,7 @@ export default function HomePage() {
   const [edadSemanas, setEdadSemanas] = useState<string>("26");
   const [aves, setAves] = useState<string>("6599");
   const [produccionHuevos, setProduccionHuevos] = useState<string>("5690");
+  const [huevosFosa, setHuevosFosa] = useState<string>("0");
   const [consumoKg, setConsumoKg] = useState<string>("680");
   const [mortalidad, setMortalidad] = useState<string>("0");
   const [costoGallinaOverride, setCostoGallinaOverride] = useState<string>("");
@@ -137,12 +138,13 @@ export default function HomePage() {
       {
         aves: Number(aves) || 0,
         produccionHuevos: Number(produccionHuevos) || 0,
+        huevosFosa: Number(huevosFosa) || 0,
         consumoKg: Number(consumoKg) || 0,
         costoGallinaDiarioOverride: overrideNum,
       },
       params
     );
-  }, [aves, produccionHuevos, consumoKg, costoGallinaOverride, params]);
+  }, [aves, produccionHuevos, huevosFosa, consumoKg, costoGallinaOverride, params]);
 
   // Enrich saved records with current parameters
   const registrosCompletos: RegistroDiarioCompleto[] = useMemo(() => {
@@ -224,6 +226,7 @@ export default function HomePage() {
     } else {
       setAves("");
       setProduccionHuevos("");
+      setHuevosFosa("0");
       setConsumoKg("");
       setMortalidad("0");
     }
@@ -316,6 +319,7 @@ export default function HomePage() {
       edadSemanas: Number(edadSemanas) || 0,
       aves: Number(aves) || 0,
       produccionHuevos: Number(produccionHuevos) || 0,
+      huevosFosa: Number(huevosFosa) || 0,
       consumoKg: Number(consumoKg) || 0,
       mortalidad: Number(mortalidad) || 0,
       costoGallinaDiarioOverride: overrideNum,
@@ -347,6 +351,7 @@ export default function HomePage() {
         setRegistros((prev) => [created, ...prev]);
         const avesRestantes = Math.max(0, created.aves - created.mortalidad);
         setAves(String(avesRestantes));
+        setHuevosFosa("0");
         setMortalidad("0");
         setNotas("");
         mostrarAviso("Registro guardado en la nube");
@@ -367,6 +372,7 @@ export default function HomePage() {
     setEdadSemanas(String(reg.edadSemanas));
     setAves(String(reg.aves));
     setProduccionHuevos(String(reg.produccionHuevos));
+    setHuevosFosa(String(reg.huevosFosa || 0));
     setConsumoKg(String(reg.consumoKg));
     setMortalidad(String(reg.mortalidad));
     setCostoGallinaOverride(
@@ -612,10 +618,10 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-stone-600">
-                    Producción (huevos)
+                    Huevos Buenos (venta)
                   </label>
                   <input
                     type="number"
@@ -624,6 +630,21 @@ export default function HomePage() {
                     onChange={(e) => setProduccionHuevos(e.target.value)}
                     required
                     className="w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 py-2 text-sm font-semibold text-stone-900 focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-600">
+                    Fosa / Quebrados{" "}
+                    <span className="font-normal text-stone-400">
+                      (solo % postura)
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={huevosFosa}
+                    onChange={(e) => setHuevosFosa(e.target.value)}
+                    className="w-full rounded-xl border border-rose-200 bg-rose-50/30 px-3 py-2 text-sm font-semibold text-stone-900 focus:border-rose-400 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -828,6 +849,11 @@ export default function HomePage() {
                   <p className="mt-0.5 text-lg font-bold text-stone-900">
                     {preview.porcentajePostura.toFixed(1)}%
                   </p>
+                  {Number(huevosFosa) > 0 && (
+                    <p className="text-[10px] text-rose-600">
+                      Fosa: {huevosFosa} ({preview.porcentajeFosa.toFixed(1)}%)
+                    </p>
+                  )}
                 </div>
                 <div className="rounded-xl border border-stone-200 bg-white p-3 text-center">
                   <p className="text-[11px] font-medium text-stone-500">
@@ -1113,8 +1139,11 @@ export default function HomePage() {
                               {p.totalCajas.toFixed(2)} cajas
                             </div>
                             <div className="text-[11px] text-stone-500">
-                              {p.totalProduccion.toLocaleString("en-US")} h (
-                              {p.porcentajePostura.toFixed(1)}%)
+                              {p.totalProduccion.toLocaleString("en-US")} b
+                              {p.totalFosa > 0
+                                ? ` + ${p.totalFosa.toLocaleString("en-US")} fosa`
+                                : ""}{" "}
+                              ({p.porcentajePostura.toFixed(1)}%)
                             </div>
                           </td>
                           <td className="px-3 py-3">
@@ -1200,7 +1229,8 @@ export default function HomePage() {
                               {d.resultado.cajasProducidas.toFixed(2)} cajas
                             </div>
                             <div className="text-[11px] text-stone-500">
-                              {d.totalProduccion} h (
+                              {d.totalProduccion} b
+                              {d.totalFosa > 0 ? ` + ${d.totalFosa} fosa` : ""} (
                               {d.resultado.porcentajePostura.toFixed(1)}%)
                             </div>
                           </td>
@@ -1263,6 +1293,9 @@ export default function HomePage() {
                           <div className="text-xs text-stone-500">
                             Sem {r.edadSemanas} • {r.aves} aves
                             {r.mortalidad > 0 ? ` (-${r.mortalidad} mort.)` : ""}
+                            {(r.huevosFosa || 0) > 0
+                              ? ` • ${r.huevosFosa} fosa`
+                              : ""}
                           </div>
                         </div>
                         <span className="rounded-xl bg-amber-100 px-2.5 py-1 text-sm font-extrabold text-amber-900">
@@ -1363,8 +1396,11 @@ export default function HomePage() {
                               {r.resultado.cajasProducidas.toFixed(2)} cajas
                             </div>
                             <div className="text-[11px] text-stone-500">
-                              {r.produccionHuevos} h (
-                              {r.resultado.porcentajePostura.toFixed(1)}%)
+                              {r.produccionHuevos} b
+                              {(r.huevosFosa || 0) > 0
+                                ? ` + ${r.huevosFosa} fosa`
+                                : ""}{" "}
+                              ({r.resultado.porcentajePostura.toFixed(1)}%)
                             </div>
                           </td>
                           <td className="px-3 py-3">

@@ -39,6 +39,7 @@ model DailyRecord {
   edadSemanas                Int      @default(0)
   aves                       Int
   produccionHuevos           Int
+  huevosFosa                 Int      @default(0)
   consumoKg                  Float
   mortalidad                 Int      @default(0)
   costoGallinaDiarioOverride Float?

@@ -17,6 +17,7 @@ export async function PUT(
         edadSemanas: Number(body.edadSemanas) || 0,
         aves: Number(body.aves) || 0,
         produccionHuevos: Number(body.produccionHuevos) || 0,
+        huevosFosa: Number(body.huevosFosa) || 0,
         consumoKg: Number(body.consumoKg) || 0,
         mortalidad: Number(body.mortalidad) || 0,
         costoGallinaDiarioOverride:

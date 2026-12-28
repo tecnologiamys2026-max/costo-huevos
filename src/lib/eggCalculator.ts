@@ -22,7 +22,8 @@ export interface RegistroDiarioInput {
   galpon: string;
   edadSemanas: number;
   aves: number;
-  produccionHuevos: number;
+  produccionHuevos: number; // Huevos buenos (vendibles)
+  huevosFosa?: number; // Huevos rotos / quebrados / fosa (suman en postura, NO en venta)
   consumoKg: number;
   mortalidad: number;
   costoGallinaDiarioOverride?: number | null;
@@ -30,7 +31,9 @@ export interface RegistroDiarioInput {
 }
 
 export interface ResultadoCalculo {
+  totalHuevosPuestos: number;
   porcentajePostura: number;
+  porcentajeFosa: number;
   gramosPorAve: number;
   kilosPorCaja: number;
   cajasProducidas: number;
@@ -71,6 +74,7 @@ export const REGISTRO_EJEMPLO_EXCEL: RegistroDiarioInput = {
   edadSemanas: 26,
   aves: 6599,
   produccionHuevos: 5690,
+  huevosFosa: 0,
   consumoKg: 680,
   mortalidad: 0,
   costoGallinaDiarioOverride: null,
@@ -80,19 +84,28 @@ export const REGISTRO_EJEMPLO_EXCEL: RegistroDiarioInput = {
 export function calcularCostoCaja(
   entrada: Pick<
     RegistroDiarioInput,
-    "aves" | "produccionHuevos" | "consumoKg" | "costoGallinaDiarioOverride"
+    | "aves"
+    | "produccionHuevos"
+    | "huevosFosa"
+    | "consumoKg"
+    | "costoGallinaDiarioOverride"
   >,
   params: ParametrosGranja
 ): ResultadoCalculo {
   const aves = Math.max(0, entrada.aves || 0);
-  const produccion = Math.max(0, entrada.produccionHuevos || 0);
+  const produccionBuenos = Math.max(0, entrada.produccionHuevos || 0);
+  const fosa = Math.max(0, entrada.huevosFosa || 0);
+  const totalHuevosPuestos = produccionBuenos + fosa;
   const consumoKg = Math.max(0, entrada.consumoKg || 0);
   const huevosPorCaja = Math.max(1, params.huevosPorCaja || 360);
 
-  const porcentajePostura = aves > 0 ? (produccion * 100) / aves : 0;
+  const porcentajePostura = aves > 0 ? (totalHuevosPuestos * 100) / aves : 0;
+  const porcentajeFosa =
+    totalHuevosPuestos > 0 ? (fosa * 100) / totalHuevosPuestos : 0;
   const gramosPorAve = aves > 0 ? (consumoKg * 1000) / aves : 0;
-  const kilosPorCaja = produccion > 0 ? (consumoKg / produccion) * huevosPorCaja : 0;
-  const cajasProducidas = produccion / huevosPorCaja;
+  const kilosPorCaja =
+    produccionBuenos > 0 ? (consumoKg / produccionBuenos) * huevosPorCaja : 0;
+  const cajasProducidas = produccionBuenos / huevosPorCaja;
 
   const costoAlimentoPorCaja = kilosPorCaja * Math.max(0, params.precioAlimentoKg || 0);
 
@@ -144,7 +157,9 @@ export function calcularCostoCaja(
   const costoPorHuevo = costoTotalPorCaja / huevosPorCaja;
 
   return {
+    totalHuevosPuestos,
     porcentajePostura,
+    porcentajeFosa,
     gramosPorAve,
     kilosPorCaja,
     cajasProducidas,
@@ -165,7 +180,8 @@ export function exportarRegistrosCSV(registros: RegistroDiarioCompleto[]): strin
     "Galpón",
     "Edad (sem)",
     "Aves",
-    "Producción (huevos)",
+    "Huevos Buenos",
+    "Huevos Fosa/Quebrados",
     "% Postura",
     "Consumo (kg)",
     "Gr/Ave",
@@ -188,6 +204,7 @@ export function exportarRegistrosCSV(registros: RegistroDiarioCompleto[]): strin
     r.edadSemanas,
     r.aves,
     r.produccionHuevos,
+    r.huevosFosa || 0,
     r.resultado.porcentajePostura.toFixed(2),
     r.consumoKg,
     r.resultado.gramosPorAve.toFixed(2),
@@ -212,6 +229,7 @@ export interface ConsolidadoDiaGranja {
   galpones: string[];
   totalAves: number;
   totalProduccion: number;
+  totalFosa: number;
   totalConsumoKg: number;
   totalMortalidad: number;
   resultado: ResultadoCalculo;
@@ -235,6 +253,7 @@ export function consolidarGranjaPorFecha(
       (acc, r) => acc + (r.produccionHuevos || 0),
       0
     );
+    const totalFosa = items.reduce((acc, r) => acc + (r.huevosFosa || 0), 0);
     const totalConsumoKg = items.reduce(
       (acc, r) => acc + (r.consumoKg || 0),
       0
@@ -253,6 +272,7 @@ export function consolidarGranjaPorFecha(
       {
         aves: totalAves,
         produccionHuevos: totalProduccion,
+        huevosFosa: totalFosa,
         consumoKg: totalConsumoKg,
         costoGallinaDiarioOverride: sumaCostoGallinaDiario,
       },
@@ -268,6 +288,7 @@ export function consolidarGranjaPorFecha(
       galpones: galponesUnicos,
       totalAves,
       totalProduccion,
+      totalFosa,
       totalConsumoKg,
       totalMortalidad,
       resultado: resGlobal,
@@ -287,6 +308,7 @@ export interface ResumenPeriodoItem {
   diasRegistrados: number;
   avesPromedio: number;
   totalProduccion: number;
+  totalFosa: number;
   totalCajas: number;
   totalConsumoKg: number;
   totalMortalidad: number;
@@ -364,6 +386,7 @@ export function agruparPorPeriodo(
       (acc, d) => acc + d.totalProduccion,
       0
     );
+    const totalFosa = ordenados.reduce((acc, d) => acc + d.totalFosa, 0);
     const totalConsumoKg = ordenados.reduce(
       (acc, d) => acc + d.totalConsumoKg,
       0
@@ -375,7 +398,9 @@ export function agruparPorPeriodo(
     const totalCajas = totalProduccion / huevosPorCaja;
 
     const porcentajePostura =
-      sumaAvesDiarias > 0 ? (totalProduccion * 100) / sumaAvesDiarias : 0;
+      sumaAvesDiarias > 0
+        ? ((totalProduccion + totalFosa) * 100) / sumaAvesDiarias
+        : 0;
     const gramosPorAve =
       sumaAvesDiarias > 0 ? (totalConsumoKg * 1000) / sumaAvesDiarias : 0;
     const kilosPorCaja =
@@ -428,6 +453,7 @@ export function agruparPorPeriodo(
       diasRegistrados,
       avesPromedio,
       totalProduccion,
+      totalFosa,
       totalCajas,
       totalConsumoKg,
       totalMortalidad,
